@@ -1,30 +1,28 @@
 {{- if .Values.ingress.enabled }}
-{{- range .Values.ingress.hosts }}
----
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "vantage.fullname" $ }}-{{ .service }}
-  labels:
-    {{- include "vantage.labels" $ | nindent 4 }}
-  {{- with $.Values.ingress.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
+  name: grafana
+  labels: {{- include "vantage.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- if $.Values.ingress.className }}
-  ingressClassName: {{ $.Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- with .Values.ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ $.Values.ingress.host | quote }}]
+      secretName: {{ . }}
   {{- end }}
   rules:
-    - host: {{ .host }}
+    - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ include "vantage.fullname" $ }}-{{ .service }}
+                name: grafana
                 port:
-                  number: {{ .port }}
-{{- end }}
+                  number: 3000
 {{- end }}

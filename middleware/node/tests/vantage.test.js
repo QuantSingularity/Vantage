@@ -72,7 +72,7 @@ describe("Vantage Express instrumentation", () => {
     const vantage = new Vantage({ serviceName: "test-svc", logFormat: "text" });
     vantage.instrument(app);
 
-    const routes = app._router.stack
+    const routes = (app._router ?? app.router).stack
       .filter((l) => l.route)
       .map((l) => l.route.path);
 

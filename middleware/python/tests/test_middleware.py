@@ -79,7 +79,7 @@ def test_json_formatter_output():
     assert parsed["message"] == "hello world"
     assert parsed["service"] == "svc"
     assert parsed["environment"] == "dev"
-    assert parsed["level"] == "INFO"
+    assert parsed["level"] == "info"
     assert "@timestamp" in parsed
 
 

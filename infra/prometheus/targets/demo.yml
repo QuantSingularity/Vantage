@@ -1,0 +1,6 @@
+- targets: ["demo-python:8080"]
+  labels:
+    job: demo-python
+- targets: ["demo-node:3001"]
+  labels:
+    job: demo-node

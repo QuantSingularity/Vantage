@@ -1,0 +1,212 @@
+{
+  "uid": "vantage-tracing",
+  "title": "Vantage: Distributed Tracing Overview",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "30s",
+  "tags": ["vantage", "tracing", "jaeger"],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Trace Volume (spans/sec)",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "rate(otelcol_receiver_accepted_spans{job=\"otel-collector\"}[1m])",
+          "legendFormat": "accepted spans/s"
+        },
+        {
+          "expr": "rate(otelcol_receiver_refused_spans{job=\"otel-collector\"}[1m])",
+          "legendFormat": "refused spans/s"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Failed Spans (Receiver)",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "expr": "rate(otelcol_exporter_sent_spans{job=\"otel-collector\"}[1m])",
+          "legendFormat": "exported spans/s - {{exporter}}"
+        },
+        {
+          "expr": "rate(otelcol_exporter_send_failed_spans{job=\"otel-collector\"}[1m])",
+          "legendFormat": "failed spans/s - {{exporter}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Collector Queue Depth",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "otelcol_exporter_queue_size{job=\"otel-collector\"}",
+          "legendFormat": "queue size - {{exporter}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "yellow",
+                "value": 500
+              },
+              {
+                "color": "red",
+                "value": 2000
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Collector Memory Usage (MiB)",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "otelcol_process_memory_rss{job=\"otel-collector\"} / 1024 / 1024",
+          "legendFormat": "RSS memory MiB"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Failed Spans (Receiver)",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "rate(otelcol_receiver_failed_spans{job=\"otel-collector\"}[5m])",
+          "legendFormat": "dropped/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "Spans Stored per Second",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 16
+      },
+      "description": "Open Jaeger UI to search traces: http://localhost:16686",
+      "targets": [
+        {
+          "expr": "sum(rate(otelcol_exporter_sent_spans{job=\"jaeger\"}[5m]))",
+          "legendFormat": "services"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Collector CPU Usage (%)",
+      "type": "gauge",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "rate(otelcol_process_cpu_seconds{job=\"otel-collector\"}[1m]) * 100",
+          "legendFormat": "CPU %"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 85
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Jaeger Trace Search",
+      "type": "text",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 16
+      },
+      "options": {
+        "content": "## Find a trace\n**[Open Jaeger UI](http://localhost:16686)**\n\nPaste a `trace_id` from Kibana logs to see the full distributed trace across all services.",
+        "mode": "markdown"
+      }
+    }
+  ]
+}

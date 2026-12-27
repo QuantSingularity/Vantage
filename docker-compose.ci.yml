@@ -1,0 +1,14 @@
+# Adds an alert receiver for the smoke test.
+services:
+  alert-sink:
+    image: python:3.12-alpine
+    command: ["python", "/alert_sink.py"]
+    volumes:
+      - ./scripts/alert_sink.py:/alert_sink.py:ro
+    ports:
+      - "127.0.0.1:9099:9099"
+    networks: [vantage-net]
+
+  alertmanager:
+    environment:
+      - SLACK_WEBHOOK_URL=http://alert-sink:9099/

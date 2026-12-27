@@ -1,5 +1,4 @@
 groups:
-  # ── Service Availability ────────────────────────────────────────────────────
   - name: vantage.service_availability
     interval: 30s
     rules:
@@ -14,7 +13,6 @@ groups:
           description: >
             Instance {{ $labels.instance }} of job {{ $labels.job }} has been
             unreachable for more than 1 minute.
-          runbook: "https://wiki.internal/runbooks/service-down"
 
       - alert: ServiceFlapping
         expr: changes(up[10m]) > 4
@@ -27,8 +25,6 @@ groups:
           description: >
             {{ $labels.job }} has changed up/down state more than 4 times
             in the last 10 minutes - possible crash-loop.
-
-  # ── Latency ─────────────────────────────────────────────────────────────────
   - name: vantage.latency
     interval: 30s
     rules:
@@ -63,8 +59,6 @@ groups:
           description: >
             p99 latency for {{ $labels.job }} has exceeded 2 seconds.
             Immediate investigation required.
-
-  # ── Error Rate ───────────────────────────────────────────────────────────────
   - name: vantage.error_rate
     interval: 30s
     rules:
@@ -101,18 +95,16 @@ groups:
           description: >
             {{ $labels.job }} has a 5xx error rate of
             {{ $value | humanizePercentage }} - exceeds 5% critical threshold.
-
-  # ── Disk Usage ───────────────────────────────────────────────────────────────
   - name: vantage.disk
     interval: 60s
     rules:
       - alert: DiskUsageHigh
         expr: |
           (
-            node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
-            - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
           )
-          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
           > 0.80
         for: 10m
         labels:
@@ -127,10 +119,10 @@ groups:
       - alert: DiskUsageCritical
         expr: |
           (
-            node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
-            - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
           )
-          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
           > 0.95
         for: 5m
         labels:
@@ -141,13 +133,11 @@ groups:
           description: >
             Disk {{ $labels.mountpoint }} on {{ $labels.instance }} is
             {{ $value | humanizePercentage }} full - immediate action required.
-
-  # ── Kafka Consumer Lag ───────────────────────────────────────────────────────
   - name: vantage.kafka
     interval: 30s
     rules:
       - alert: KafkaConsumerLagHigh
-        expr: kafka_consumer_group_lag > 10000
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 10000
         for: 10m
         labels:
           severity: warning
@@ -159,7 +149,7 @@ groups:
             has a lag of {{ $value }} messages.
 
       - alert: KafkaConsumerLagCritical
-        expr: kafka_consumer_group_lag > 100000
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 100000
         for: 5m
         labels:
           severity: critical
@@ -169,8 +159,6 @@ groups:
           description: >
             Consumer group {{ $labels.consumergroup }} lag is {{ $value }}.
             Consumers may be down or severely underprovisioned.
-
-  # ── Database ─────────────────────────────────────────────────────────────────
   - name: vantage.database
     interval: 30s
     rules:
@@ -187,7 +175,8 @@ groups:
 
       - alert: PostgresConnectionsHigh
         expr: |
-          pg_stat_database_numbackends / pg_settings_max_connections > 0.80
+          sum by (instance) (pg_stat_database_numbackends)
+          / sum by (instance) (pg_settings_max_connections) > 0.80
         for: 5m
         labels:
           severity: warning

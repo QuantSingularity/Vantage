@@ -1,0 +1,133 @@
+{{- range $name, $c := .Values.components }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "vantage.labels" $ | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+  ports:
+    {{- range $c.ports }}
+    - name: port-{{ . }}
+      port: {{ . }}
+      targetPort: {{ . }}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "vantage.labels" $ | nindent 4 }}
+spec:
+  replicas: 1
+  {{- if $c.storage }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmaps.yaml") $ | sha256sum }}
+        checksum/secret: {{ toJson $.Values.alerting | sha256sum }}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $c.runAsUser }}
+        {{- with $c.fsGroup }}
+        fsGroup: {{ . }}
+        {{- end }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $name }}
+          image: {{ $c.image | quote }}
+          securityContext: {{- include "vantage.containerSecurity" $ | nindent 12 }}
+          {{- with $c.command }}
+          command: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $c.args }}
+          args: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            {{- range $c.ports }}
+            - containerPort: {{ . }}
+            {{- end }}
+          env:
+            - name: VANTAGE_ENVIRONMENT
+              value: {{ $.Values.environment | quote }}
+            {{- range $key, $value := $c.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- range $key, $secret := $c.secretEnv }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: vantage-passwords
+                  key: {{ $secret }}
+            {{- end }}
+          {{- with $c.envFromSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          {{- with $c.readiness }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+            periodSeconds: 10
+            failureThreshold: 30
+          {{- end }}
+          resources: {{- toYaml $c.resources | nindent 12 }}
+          {{- if or $c.storage $c.configMaps }}
+          volumeMounts:
+            {{- if $c.storage }}
+            - name: data
+              mountPath: {{ $c.storage.mountPath }}
+            {{- end }}
+            {{- range $c.configMaps }}
+            - name: {{ .name }}
+              mountPath: {{ .mountPath }}
+            {{- end }}
+          {{- end }}
+      {{- if or $c.storage $c.configMaps }}
+      volumes:
+        {{- if $c.storage }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}-data
+        {{- end }}
+        {{- range $c.configMaps }}
+        - name: {{ .name }}
+          configMap:
+            name: vantage-{{ .name }}
+        {{- end }}
+      {{- end }}
+{{- if $c.storage }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-data
+  labels: {{- include "vantage.labels" $ | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $.Values.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $c.storage.size }}
+{{- end }}
+{{- end }}

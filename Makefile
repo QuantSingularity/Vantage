@@ -1,61 +1,31 @@
-# ─── Vantage Observability Stack - Makefile ────────────────────────────────────
-.PHONY: help up down logs ps bootstrap test-python test-node test \
-        helm-deps helm-install helm-upgrade helm-uninstall \
-        open-grafana open-kibana open-jaeger open-prometheus
+.PHONY: check verify-packages help env up up-secure up-ci down down-v logs ps bootstrap test test-python test-node lint validate smoke \
+        sync-helm helm-install helm-uninstall trigger-alerts
 
-# Default target
+RELEASE ?= vantage
+NAMESPACE ?= observability
+
 help:
-	@echo ""
-	@echo "  Vantage - Observability Stack"
-	@echo "  ─────────────────────────────────────────────────────────"
-	@echo "  Stack:"
-	@echo "    make up           Start the full observability stack"
-	@echo "    make down         Stop all containers"
-	@echo "    make down-v       Stop and remove all volumes (full reset)"
-	@echo "    make logs         Tail logs from all services"
-	@echo "    make ps           Show container status"
-	@echo "    make bootstrap    Run Elasticsearch ILM + Kibana setup"
-	@echo ""
-	@echo "  Open UIs:"
-	@echo "    make open-grafana     http://localhost:3000  (admin/vantage_grafana)"
-	@echo "    make open-kibana      http://localhost:5601"
-	@echo "    make open-jaeger      http://localhost:16686"
-	@echo "    make open-prometheus  http://localhost:9090"
-	@echo "    make open-alerts      http://localhost:9093"
-	@echo ""
-	@echo "  Tests:"
-	@echo "    make test-python  Run Python middleware tests"
-	@echo "    make test-node    Run Node.js middleware tests"
-	@echo "    make test         Run all tests"
-	@echo ""
-	@echo "  Helm (Kubernetes):"
-	@echo "    make helm-deps    Download Helm chart dependencies"
-	@echo "    make helm-install Deploy Vantage to current kubectl context"
-	@echo "    make helm-upgrade Upgrade existing Vantage deployment"
-	@echo "    make helm-uninstall Remove Vantage from cluster"
-	@echo ""
+	@echo "make up | up-secure | up-ci | down | down-v | logs | ps | bootstrap"
+	@echo "make check | test | lint | validate | smoke | trigger-alerts"
+	@echo "make sync-helm | helm-install FLUENTD_IMAGE=... | helm-uninstall"
 
-# ── Docker Compose ─────────────────────────────────────────────────────────────
+env:
+	sh scripts/init-env.sh
 
-up:
-	@echo "→ Starting Vantage stack..."
-	@cp -n .env.example .env 2>/dev/null || true
+up: env
 	docker compose up -d --build
-	@echo ""
-	@echo "✅ Vantage is starting. Services will be ready in ~60 seconds."
-	@echo "   Grafana:    http://localhost:3000  (admin / vantage_grafana)"
-	@echo "   Kibana:     http://localhost:5601"
-	@echo "   Jaeger:     http://localhost:16686"
-	@echo "   Prometheus: http://localhost:9090"
-	@echo "   Python demo: http://localhost:8080"
-	@echo "   Node demo:   http://localhost:3001"
+
+up-secure: env
+	docker compose -f docker-compose.yml -f docker-compose.secure.yml up -d --build
+
+up-ci: env
+	docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build
 
 down:
 	docker compose down
 
 down-v:
 	docker compose down -v
-	@echo "✓ All volumes removed - fresh start next time."
 
 logs:
 	docker compose logs -f
@@ -66,105 +36,49 @@ logs-%:
 ps:
 	docker compose ps
 
-restart-%:
-	docker compose restart $*
-
-build-%:
-	docker compose up -d --build $*
-
-# ── Bootstrap ──────────────────────────────────────────────────────────────────
-
 bootstrap:
-	@echo "→ Running Elasticsearch + Kibana bootstrap..."
-	@bash infra/elasticsearch/bootstrap.sh
-	@bash infra/kibana/setup.sh
-	@echo "✅ Bootstrap complete."
-
-# ── Tests ─────────────────────────────────────────────────────────────────────
+	docker compose up es-bootstrap
 
 test-python:
-	@echo "→ Running Python middleware tests..."
-	cd middleware/python && pip install -q -e ".[all]" && pytest tests/ -v
+	cd middleware/python && python3 -m venv .venv && . .venv/bin/activate && \
+		pip install -q -e ".[test]" && pytest -q
 
 test-node:
-	@echo "→ Running Node.js middleware tests..."
-	cd middleware/node && npm install --silent && npm test
+	cd middleware/node && npm ci && npm run lint && npm test
 
 test: test-python test-node
-	@echo "✅ All tests passed."
 
-# ── Open UIs ──────────────────────────────────────────────────────────────────
+lint:
+	black --check .
+	autoflake --check --recursive --remove-all-unused-imports --exclude .venv,node_modules .
+	npx --yes prettier@3.6.2 --check "**/*.{js,ts,json,md,yml,yaml}"
 
-open-grafana:
-	@open http://localhost:3000 2>/dev/null || xdg-open http://localhost:3000
+validate:
+	sh scripts/validate-configs.sh
 
-open-kibana:
-	@open http://localhost:5601 2>/dev/null || xdg-open http://localhost:5601
+smoke:
+	python3 scripts/smoke.py
 
-open-jaeger:
-	@open http://localhost:16686 2>/dev/null || xdg-open http://localhost:16686
+verify-packages:
+	sh scripts/verify-packages.sh
 
-open-prometheus:
-	@open http://localhost:9090 2>/dev/null || xdg-open http://localhost:9090
+check: lint test verify-packages
+	shellcheck start.sh scripts/*.sh infra/*/*.sh
+	sh scripts/check-versions.sh
+	python3 scripts/check-docs.py
 
-open-alerts:
-	@open http://localhost:9093 2>/dev/null || xdg-open http://localhost:9093
+sync-helm:
+	sh scripts/sync-helm-files.sh
 
-open-all: open-grafana open-kibana open-jaeger open-prometheus
-
-# ── Helm ──────────────────────────────────────────────────────────────────────
-
-HELM_RELEASE   ?= vantage
-HELM_NAMESPACE ?= observability
-
-helm-deps:
-	cd helm && helm dependency update
-
-helm-install: helm-deps
-	helm install $(HELM_RELEASE) ./helm \
-		--namespace $(HELM_NAMESPACE) \
-		--create-namespace \
-		--wait \
-		--timeout 10m
-	@echo "✅ Vantage deployed to namespace: $(HELM_NAMESPACE)"
-
-helm-upgrade:
-	helm upgrade $(HELM_RELEASE) ./helm \
-		--namespace $(HELM_NAMESPACE) \
-		--wait \
-		--timeout 10m
+helm-install:
+	@test -n "$(FLUENTD_IMAGE)" || (echo "Set FLUENTD_IMAGE to your pushed infra/fluentd image" && exit 1)
+	helm upgrade --install $(RELEASE) ./helm --namespace $(NAMESPACE) --create-namespace \
+		--set components.fluentd.image=$(FLUENTD_IMAGE) --wait --timeout 10m
 
 helm-uninstall:
-	helm uninstall $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
-
-helm-status:
-	helm status $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
-
-helm-lint:
-	helm lint ./helm
-
-helm-template:
-	helm template $(HELM_RELEASE) ./helm --namespace $(HELM_NAMESPACE)
-
-# ── Load generator (stress test alerts) ───────────────────────────────────────
-
-load-test-python:
-	@echo "→ Sending 1000 requests to Python demo..."
-	@for i in $$(seq 1 1000); do \
-		curl -s http://localhost:8080/orders/order-$$i > /dev/null & \
-	done; wait
-	@echo "✅ Load test complete. Check Grafana for metrics."
-
-load-test-node:
-	@echo "→ Sending 1000 requests to Node.js demo..."
-	@for i in $$(seq 1 1000); do \
-		curl -s http://localhost:3001/orders/order-$$i > /dev/null & \
-	done; wait
-	@echo "✅ Load test complete. Check Grafana for metrics."
+	helm uninstall $(RELEASE) --namespace $(NAMESPACE)
 
 trigger-alerts:
-	@echo "→ Triggering error rate alert (hitting /error 200 times)..."
-	@for i in $$(seq 1 200); do curl -s http://localhost:8080/error > /dev/null; done
-	@echo "→ Triggering latency alert (hitting /slow 50 times)..."
-	@for i in $$(seq 1 50); do curl -s http://localhost:8080/slow > /dev/null & done; wait
-	@echo "✅ Alerts should fire in ~5 minutes. Check Alertmanager."
+	@for i in $$(seq 1 200); do curl -s http://localhost:8080/error >/dev/null; done
+	@for i in $$(seq 1 50); do curl -s http://localhost:8080/slow >/dev/null & done; wait
+	@echo "Alerts should fire in about 5 minutes: http://localhost:9093"

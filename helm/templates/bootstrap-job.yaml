@@ -1,0 +1,43 @@
+# A plain Job rather than a hook: Kibana only becomes ready after this has run,
+# so a post-install hook would deadlock with --wait.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: es-bootstrap-{{ .Release.Revision }}
+  labels: {{- include "vantage.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: curlimages/curl:8.17.0
+          securityContext: {{- include "vantage.containerSecurity" . | nindent 12 }}
+          command: ["/bin/sh", "/scripts/bootstrap.sh"]
+          env:
+            - name: ELASTICSEARCH_URL
+              value: http://elasticsearch:9200
+            - name: KIBANA_URL
+              value: http://kibana:5601
+            {{- range $key := list "ELASTIC_PASSWORD" "KIBANA_PASSWORD" "FLUENTD_PASSWORD" "MONITOR_PASSWORD" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: vantage-passwords
+                  key: {{ $key }}
+            {{- end }}
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: vantage-bootstrap

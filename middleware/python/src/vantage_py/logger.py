@@ -1,189 +1,135 @@
-"""
-Structured JSON logger with:
-- Automatic trace/span ID injection (correlates logs ↔ traces in Grafana)
-- Fluentd forwarding
-- OpenTelemetry log bridge
-"""
+"""Structured JSON logging with trace correlation and Fluentd forwarding."""
 
 import json
 import logging
 import socket
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 try:
     from opentelemetry import trace
-
-    _HAS_OTEL = True
 except ImportError:
-    _HAS_OTEL = False
+    trace = None
 
 try:
-    import fluent.handler
-
-    _HAS_FLUENT = True
+    from fluent import asynchandler
 except ImportError:
-    _HAS_FLUENT = False
+    asynchandler = None
+
+_RESERVED = set(logging.makeLogRecord({}).__dict__) | {
+    "message",
+    "asctime",
+    "taskName",
+}
 
 
 class VantageFormatter(logging.Formatter):
-    """JSON formatter that injects trace context into every log record."""
-
     def __init__(self, service_name: str, environment: str, version: str):
         super().__init__()
-        self.service_name = service_name
-        self.environment = environment
-        self.version = version
-        self.hostname = socket.gethostname()
-
-    def format(self, record: logging.LogRecord) -> str:
-        # Base structured log
-        log: Dict[str, Any] = {
-            "@timestamp": datetime.now(timezone.utc).isoformat(),
-            "level": record.levelname,
-            "message": record.getMessage(),
-            "logger": record.name,
-            "service": self.service_name,
-            "environment": self.environment,
-            "version": self.version,
-            "host": self.hostname,
-            "file": f"{record.pathname}:{record.lineno}",
+        self.static = {
+            "service": service_name,
+            "environment": environment,
+            "version": version,
+            "host": socket.gethostname(),
         }
 
-        # Inject OTel trace/span IDs for log-trace correlation
-        if _HAS_OTEL:
-            ctx = trace.get_current_span().get_span_context()
-            if ctx.is_valid:
-                log["trace_id"] = format(ctx.trace_id, "032x")
-                log["span_id"] = format(ctx.span_id, "016x")
-
-        # Merge extra fields from logger.info("msg", extra={"key": "val"})
-        for key, val in record.__dict__.items():
-            if key not in (
-                "args",
-                "created",
-                "exc_info",
-                "exc_text",
-                "filename",
-                "funcName",
-                "levelname",
-                "levelno",
-                "lineno",
-                "message",
-                "module",
-                "msecs",
-                "msg",
-                "name",
-                "pathname",
-                "process",
-                "processName",
-                "relativeCreated",
-                "stack_info",
-                "thread",
-                "threadName",
-            ):
-                log[key] = val
-
-        # Attach exception info
+    def payload(self, record: logging.LogRecord) -> Dict[str, Any]:
+        log: Dict[str, Any] = {
+            key: value for key, value in record.__dict__.items() if key not in _RESERVED
+        }
+        log.update(self.static)
+        # Match the level names that vantage-node writes.
+        level = record.levelname.lower()
+        log.update(
+            {
+                "@timestamp": datetime.fromtimestamp(
+                    record.created, timezone.utc
+                ).isoformat(),
+                "level": "warn" if level == "warning" else level,
+                "message": record.getMessage(),
+                "logger": record.name,
+                "file": f"{record.pathname}:{record.lineno}",
+            }
+        )
+        if trace is not None:
+            context = trace.get_current_span().get_span_context()
+            if context.is_valid:
+                log["trace_id"] = format(context.trace_id, "032x")
+                log["span_id"] = format(context.span_id, "016x")
         if record.exc_info:
             log["exception"] = self.formatException(record.exc_info)
+        return log
 
-        return json.dumps(log, default=str)
+    def format(self, record: logging.LogRecord) -> str:
+        return json.dumps(self.payload(record), default=str)
 
 
-def _build_logger(
-    name: str,
-    service_name: str,
-    environment: str,
-    version: str,
-    level: str,
-    log_format: str,
-    fluentd_host: Optional[str] = None,
-    fluentd_port: int = 24224,
-) -> logging.Logger:
-    logger = logging.getLogger(name)
-    logger.setLevel(getattr(logging, level.upper(), logging.INFO))
-    logger.handlers.clear()
-    logger.propagate = False
+class FluentFormatter(VantageFormatter):
+    def format(self, record: logging.LogRecord) -> Dict[str, Any]:
+        return json.loads(json.dumps(self.payload(record), default=str))
 
-    formatter = VantageFormatter(service_name, environment, version)
 
-    if log_format == "json":
-        # Stdout handler - JSON structured logs
-        stdout_handler = logging.StreamHandler(sys.stdout)
-        stdout_handler.setFormatter(formatter)
-        logger.addHandler(stdout_handler)
+_config = None
+_handlers: List[logging.Handler] = []
+_loggers: Dict[str, logging.Logger] = {}
+
+
+def _build_handlers(cfg) -> List[logging.Handler]:
+    identity = (cfg.service_name, cfg.environment, cfg.version)
+    stdout = logging.StreamHandler(sys.stdout)
+    if cfg.log_format == "json":
+        stdout.setFormatter(VantageFormatter(*identity))
     else:
-        # Plain text for local dev
-        plain = logging.StreamHandler(sys.stdout)
-        plain.setFormatter(
+        stdout.setFormatter(
             logging.Formatter("[%(asctime)s] %(levelname)s %(name)s - %(message)s")
         )
-        logger.addHandler(plain)
+    handlers: List[logging.Handler] = [stdout]
 
-    # Fluentd handler - forwards to Fluentd TCP input
-    if fluentd_host and _HAS_FLUENT:
-        try:
-            tag = f"vantage.{service_name}"
-            fluent_handler = fluent.handler.FluentHandler(
-                tag,
-                host=fluentd_host,
-                port=fluentd_port,
-                nanosecond_precision=True,
-            )
-            fluent_handler.setFormatter(
-                fluent.handler.FluentRecordFormatter(
-                    {
-                        "level": "%(levelname)s",
-                        "message": "%(message)s",
-                        "logger": "%(name)s",
-                        "service": service_name,
-                        "environment": environment,
-                    }
-                )
-            )
-            logger.addHandler(fluent_handler)
-        except Exception:
-            pass  # Fluentd not available - stdout only
+    if cfg.fluentd_host and asynchandler is not None:
+        forward = asynchandler.FluentHandler(
+            f"vantage.{cfg.service_name}",
+            host=cfg.fluentd_host,
+            port=cfg.fluentd_port,
+            queue_maxsize=10000,
+            queue_circular=True,
+        )
+        forward.setFormatter(FluentFormatter(*identity))
+        handlers.append(forward)
+    elif cfg.fluentd_host:
+        sys.stderr.write("vantage: fluent-logger is not installed, forwarding off\n")
 
-    return logger
+    return handlers
 
 
-# Module-level cache
-_loggers: Dict[str, logging.Logger] = {}
-_config = None
+def _apply(logger: logging.Logger) -> None:
+    logger.handlers = list(_handlers)
+    logger.setLevel(getattr(logging, _config.log_level.upper(), logging.INFO))
+    logger.propagate = False
+
+
+def _close() -> None:
+    while _handlers:
+        _handlers.pop().close()
 
 
 def _init(cfg) -> None:
     global _config
+    _close()
     _config = cfg
+    _handlers.extend(_build_handlers(cfg))
+    for logger in _loggers.values():
+        _apply(logger)
 
 
-def get_logger(name: str = "vantage") -> logging.Logger:
+def get_logger(name: Optional[str] = "vantage") -> logging.Logger:
+    """Return a structured logger.
+
+    Loggers requested before Vantage is initialised are configured at init time.
     """
-    Get a structured logger.
-
-    Usage::
-
-        from vantage_py import get_logger
-        logger = get_logger(__name__)
-        logger.info("Order processed", extra={"order_id": "o_123", "amount": 99.99})
-    """
-    global _config
+    logger = logging.getLogger(name)
     if name not in _loggers:
-        if _config:
-            _loggers[name] = _build_logger(
-                name=name,
-                service_name=_config.service_name,
-                environment=_config.environment,
-                version=_config.version,
-                level=_config.log_level,
-                log_format=_config.log_format,
-                fluentd_host=_config.fluentd_host,
-                fluentd_port=_config.fluentd_port,
-            )
-        else:
-            # Fallback before Vantage.init()
-            _loggers[name] = logging.getLogger(name)
-    return _loggers[name]
+        _loggers[name] = logger
+        if _config is not None:
+            _apply(logger)
+    return logger

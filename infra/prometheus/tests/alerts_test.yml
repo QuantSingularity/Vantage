@@ -1,0 +1,33 @@
+rule_files:
+  - ../rules/alerts.yml
+evaluation_interval: 30s
+
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'up{job="demo-python", instance="demo-python:8080"}'
+        values: "0x10"
+      - series: 'http_requests_total{job="demo-node", route="/error", status="500"}'
+        values: "0+10x30"
+      - series: 'kafka_consumergroup_lag{consumergroup="g", topic="t", partition="0"}'
+        values: "20000x30"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              job: demo-python
+              instance: demo-python:8080
+            exp_annotations:
+              summary: "Service demo-python is DOWN"
+              description: "Instance demo-python:8080 of job demo-python has been unreachable for more than 1 minute.\n"
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing", alertname=~"CriticalErrorRate|KafkaConsumerLagHigh"}
+        eval_time: 14m
+        exp_samples:
+          - labels: 'ALERTS{alertname="CriticalErrorRate", alertstate="firing", job="demo-node", severity="critical", team="backend"}'
+            value: 1
+          - labels: 'ALERTS{alertname="KafkaConsumerLagHigh", alertstate="firing", consumergroup="g", topic="t", severity="warning", team="data"}'
+            value: 1

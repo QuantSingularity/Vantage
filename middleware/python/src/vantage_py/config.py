@@ -2,27 +2,19 @@ import os
 from dataclasses import dataclass
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass
 class VantageConfig:
-    """
-    Configuration for Vantage auto-instrumentation.
+    """Settings for a Vantage instrumented service.
 
-    All fields can be set via environment variables prefixed with VANTAGE_.
-
-    Parameters
-    ----------
-    service_name   : Name of your service (required)
-    environment    : deployment environment (development | staging | production)
-    version        : service version string
-    otel_endpoint  : OTel gRPC endpoint (default: localhost:4317)
-    otel_http      : OTel HTTP endpoint (default: localhost:4318)
-    use_grpc       : True = gRPC exporter, False = HTTP exporter
-    fluentd_host   : Fluentd host for log forwarding
-    fluentd_port   : Fluentd TCP port
-    sample_rate    : Trace sampling rate 0.0–1.0 (default: 1.0)
-    metrics_port   : Port to expose /metrics (default: 9090)
-    log_level      : Logging level (default: INFO)
-    log_format     : "json" | "text" (default: "json")
+    An empty ``fluentd_host`` disables log forwarding and a ``metrics_port`` of 0
+    disables the standalone metrics server.
     """
 
     service_name: str
@@ -31,32 +23,35 @@ class VantageConfig:
     otel_endpoint: str = "http://localhost:4317"
     otel_http: str = "http://localhost:4318"
     use_grpc: bool = True
-    fluentd_host: str = "localhost"
+    fluentd_host: str = ""
     fluentd_port: int = 24224
     sample_rate: float = 1.0
-    metrics_port: int = 9090
+    metrics_port: int = 0
     log_level: str = "INFO"
     log_format: str = "json"
+
+    def __post_init__(self) -> None:
+        if not self.service_name:
+            raise ValueError("service_name is required")
+        if not 0.0 <= self.sample_rate <= 1.0:
+            raise ValueError("sample_rate must be between 0.0 and 1.0")
 
     @classmethod
     def from_env(cls) -> "VantageConfig":
         service = os.getenv("VANTAGE_SERVICE_NAME")
         if not service:
-            raise ValueError(
-                "VANTAGE_SERVICE_NAME environment variable is required. "
-                "Set it or pass service_name= directly to VantageConfig."
-            )
+            raise ValueError("VANTAGE_SERVICE_NAME environment variable is required")
         return cls(
             service_name=service,
             environment=os.getenv("VANTAGE_ENVIRONMENT", "development"),
             version=os.getenv("VANTAGE_VERSION", "0.1.0"),
             otel_endpoint=os.getenv("VANTAGE_OTEL_ENDPOINT", "http://localhost:4317"),
             otel_http=os.getenv("VANTAGE_OTEL_HTTP_ENDPOINT", "http://localhost:4318"),
-            use_grpc=os.getenv("VANTAGE_USE_GRPC", "true").lower() == "true",
-            fluentd_host=os.getenv("VANTAGE_FLUENTD_HOST", "localhost"),
+            use_grpc=_env_bool("VANTAGE_USE_GRPC", True),
+            fluentd_host=os.getenv("VANTAGE_FLUENTD_HOST", ""),
             fluentd_port=int(os.getenv("VANTAGE_FLUENTD_PORT", "24224")),
             sample_rate=float(os.getenv("VANTAGE_TRACE_SAMPLE_RATE", "1.0")),
-            metrics_port=int(os.getenv("VANTAGE_METRICS_PORT", "9090")),
+            metrics_port=int(os.getenv("VANTAGE_METRICS_PORT", "0")),
             log_level=os.getenv("VANTAGE_LOG_LEVEL", "INFO"),
             log_format=os.getenv("VANTAGE_LOG_FORMAT", "json"),
         )

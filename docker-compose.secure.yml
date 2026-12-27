@@ -1,0 +1,45 @@
+# TLS and authentication at the edge. No backend port is published directly.
+#   docker compose -f docker-compose.yml -f docker-compose.secure.yml up -d --build
+services:
+  elasticsearch:
+    ports: !reset []
+  kibana:
+    ports: !reset []
+  fluentd:
+    ports: !reset []
+  jaeger:
+    ports: !reset []
+  otel-collector:
+    ports: !reset []
+  prometheus:
+    ports: !reset []
+  alertmanager:
+    ports: !reset []
+  grafana:
+    ports: !reset []
+  demo-python:
+    ports: !reset []
+  demo-node:
+    ports: !reset []
+
+  gateway:
+    image: caddy:2.11.2-alpine
+    entrypoint: ["/bin/sh", "/etc/caddy/entrypoint.sh"]
+    environment:
+      - GATEWAY_HOST=${GATEWAY_HOST:-localhost}
+      - GATEWAY_PASSWORD=${GATEWAY_PASSWORD:?run scripts/init-env.sh}
+    volumes:
+      - ./infra/gateway:/etc/caddy:ro
+      - caddy_data:/data
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:3000:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:4318:4318"
+      - "${BIND_ADDRESS:-127.0.0.1}:5601:5601"
+      - "${BIND_ADDRESS:-127.0.0.1}:9090:9090"
+      - "${BIND_ADDRESS:-127.0.0.1}:9093:9093"
+      - "${BIND_ADDRESS:-127.0.0.1}:16686:16686"
+    networks: [vantage-net]
+    restart: unless-stopped
+
+volumes:
+  caddy_data:

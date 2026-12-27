@@ -1,1 +1,1 @@
-## CI/CD Pipeline
+Workflow: [workflows/cicd.yml](../workflows/cicd.yml)

@@ -1,175 +1,182 @@
-# ─── Vantage Helm Chart Values ────────────────────────────────────────────────
-# Override any value with: helm install vantage . -f my-values.yaml
+# Service names match Docker Compose so that both deployments share one set of
+# configs. Install one release per namespace.
+environment: production
 
-global:
-  environment: production
-  serviceName: vantage
-
-# ── Elasticsearch ──────────────────────────────────────────────────────────────
-elasticsearch:
-  enabled: true
-  replicas: 1
-  minimumMasterNodes: 1
-  resources:
-    requests:
-      cpu: "500m"
-      memory: "1Gi"
-    limits:
-      cpu: "1000m"
-      memory: "2Gi"
-  volumeClaimTemplate:
-    resources:
-      requests:
-        storage: 30Gi
-  esConfig:
-    elasticsearch.yml: |
-      xpack.security.enabled: false
-      discovery.type: single-node
-
-# ── Kibana ─────────────────────────────────────────────────────────────────────
-kibana:
-  enabled: true
-  elasticsearchHosts: "http://vantage-elasticsearch-master:9200"
-  resources:
-    requests:
-      cpu: "200m"
-      memory: "512Mi"
-    limits:
-      cpu: "500m"
-      memory: "1Gi"
-
-# ── Fluentd ────────────────────────────────────────────────────────────────────
-fluentd:
-  enabled: true
-  replicaCount: 2
-  image:
-    repository: fluent/fluentd
-    tag: v1.16-debian-1
-  service:
-    ports:
-      - name: forward
-        port: 24224
-        protocol: TCP
-      - name: http
-        port: 9880
-        protocol: TCP
-
-# ── OpenTelemetry Collector ────────────────────────────────────────────────────
-otelCollector:
-  enabled: true
-  replicaCount: 2
-  image:
-    repository: otel/opentelemetry-collector-contrib
-    tag: 0.99.0
-  resources:
-    requests:
-      cpu: "200m"
-      memory: "256Mi"
-    limits:
-      cpu: "500m"
-      memory: "512Mi"
-  ports:
-    otlpGrpc: 4317
-    otlpHttp: 4318
-    metrics: 8889
-
-# ── Jaeger ─────────────────────────────────────────────────────────────────────
-jaeger:
-  enabled: true
-  provisionDataStore:
-    cassandra: false
-    elasticsearch: false
-  allInOne:
-    enabled: true
-    image:
-      tag: "1.57"
-    resources:
-      requests:
-        cpu: "200m"
-        memory: "256Mi"
-      limits:
-        cpu: "500m"
-        memory: "512Mi"
-  storage:
-    type: badger
-
-# ── Prometheus ─────────────────────────────────────────────────────────────────
-prometheus:
-  enabled: true
-  server:
-    retention: "15d"
-    resources:
-      requests:
-        cpu: "250m"
-        memory: "512Mi"
-      limits:
-        cpu: "500m"
-        memory: "1Gi"
-    persistentVolume:
-      size: 20Gi
-  alertmanager:
-    enabled: true
-    config:
-      global:
-        resolve_timeout: 5m
-      route:
-        group_by: ["alertname", "job"]
-        group_wait: 30s
-        group_interval: 5m
-        repeat_interval: 4h
-        receiver: slack-default
-      receivers:
-        - name: slack-default
-          slack_configs:
-            - api_url: "" # Set via --set or secret
-              channel: "#vantage-alerts"
-              send_resolved: true
-
-# ── Grafana ────────────────────────────────────────────────────────────────────
 grafana:
-  enabled: true
-  adminPassword: vantage_grafana
-  persistence:
-    enabled: true
-    size: 5Gi
-  datasources:
-    datasources.yaml:
-      apiVersion: 1
-      datasources:
-        - name: Prometheus
-          type: prometheus
-          url: http://vantage-prometheus-server
-          isDefault: true
-        - name: Jaeger
-          type: jaeger
-          url: http://vantage-jaeger-query:16686
-        - name: Elasticsearch
-          type: elasticsearch
-          url: http://vantage-elasticsearch-master:9200
-          database: "vantage-logs-*"
-          jsonData:
-            esVersion: "8.0.0"
-            timeField: "@timestamp"
-  resources:
-    requests:
-      cpu: "100m"
-      memory: "256Mi"
-    limits:
-      cpu: "300m"
-      memory: "512Mi"
+  # Generated on first install when empty.
+  adminPassword: ""
 
-# ── Ingress (optional) ─────────────────────────────────────────────────────────
+alerting:
+  slackWebhookUrl: ""
+  alertEmail: ""
+  smtpPassword: ""
+  smtpFrom: vantage-alerts@example.com
+  smtpSmarthost: smtp.gmail.com:587
+
+# Extra applications for Prometheus to scrape.
+scrapeTargets: []
+#  - job: my-api
+#    targets: ["my-api.apps.svc.cluster.local:8080"]
+
+storageClassName: ""
+
 ingress:
   enabled: false
   className: nginx
+  host: grafana.example.com
+  tlsSecretName: ""
   annotations: {}
-  hosts:
-    - host: grafana.vantage.local
-      service: grafana
-      port: 3000
-    - host: kibana.vantage.local
-      service: kibana
-      port: 5601
-    - host: jaeger.vantage.local
-      service: jaeger-query
-      port: 16686
+
+components:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
+    runAsUser: 1000
+    ports: [9200]
+    fsGroup: 1000
+    storage: { size: 30Gi, mountPath: /usr/share/elasticsearch/data }
+    env:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.enrollment.enabled: "false"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      node.store.allow_mmap: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    secretEnv:
+      ELASTIC_PASSWORD: ELASTIC_PASSWORD
+    readiness:
+      exec:
+        command:
+          - /bin/sh
+          - -c
+          - curl -sf -u "elastic:$ELASTIC_PASSWORD" http://localhost:9200/_cluster/health
+    resources:
+      requests: { cpu: 500m, memory: 2Gi }
+      limits: { memory: 2Gi }
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.19.26
+    runAsUser: 1000
+    ports: [5601]
+    env:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+    secretEnv:
+      ELASTICSEARCH_PASSWORD: KIBANA_PASSWORD
+    readiness: { httpGet: { path: /api/status, port: 5601 } }
+    resources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { memory: 1536Mi }
+
+  fluentd:
+    # Build from infra/fluentd and push to your registry before installing.
+    image: vantage-fluentd:0.1.0
+    runAsUser: 999
+    ports: [24224, 9880]
+    secretEnv:
+      ELASTICSEARCH_PASSWORD: FLUENTD_PASSWORD
+    configMaps:
+      - { name: fluentd, mountPath: /fluentd/etc }
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 512Mi }
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    runAsUser: 10001
+    args: ["--config=/etc/otel/config.yml"]
+    ports: [4317, 4318, 8888, 8889, 13133]
+    configMaps:
+      - { name: otel, mountPath: /etc/otel }
+    readiness: { httpGet: { path: /, port: 13133 } }
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 512Mi }
+
+  jaeger:
+    image: jaegertracing/jaeger:2.20.0
+    runAsUser: 10001
+    args: ["--config=/etc/jaeger/config.yml"]
+    ports: [4317, 16686, 8888, 13133]
+    fsGroup: 10001
+    storage: { size: 10Gi, mountPath: /badger }
+    configMaps:
+      - { name: jaeger, mountPath: /etc/jaeger }
+    readiness: { httpGet: { path: /status, port: 13133 } }
+    resources:
+      requests: { cpu: 100m, memory: 512Mi }
+      limits: { memory: 1Gi }
+
+  prometheus:
+    image: prom/prometheus:v3.13.7
+    runAsUser: 65534
+    args:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    ports: [9090]
+    fsGroup: 65534
+    storage: { size: 20Gi, mountPath: /prometheus }
+    configMaps:
+      - { name: prometheus, mountPath: /etc/prometheus }
+      - { name: prometheus-rules, mountPath: /etc/prometheus/rules }
+      - { name: prometheus-targets, mountPath: /etc/prometheus/targets }
+    readiness: { httpGet: { path: /-/ready, port: 9090 } }
+    resources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { memory: 2Gi }
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    runAsUser: 65534
+    command: ["/bin/sh", "/etc/alertmanager/entrypoint.sh"]
+    ports: [9093]
+    envFromSecret: vantage-alerting
+    configMaps:
+      - { name: alertmanager, mountPath: /etc/alertmanager }
+    readiness: { httpGet: { path: /-/ready, port: 9093 } }
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 128Mi }
+
+  grafana:
+    image: grafana/grafana:12.4.17
+    runAsUser: 472
+    ports: [3000]
+    fsGroup: 472
+    storage: { size: 5Gi, mountPath: /var/lib/grafana }
+    envFromSecret: vantage-grafana
+    secretEnv:
+      MONITOR_PASSWORD: MONITOR_PASSWORD
+    env:
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    configMaps:
+      - {
+          name: grafana-datasources,
+          mountPath: /etc/grafana/provisioning/datasources,
+        }
+      - {
+          name: grafana-dashboards,
+          mountPath: /etc/grafana/provisioning/dashboards,
+        }
+    readiness: { httpGet: { path: /api/health, port: 3000 } }
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 512Mi }
+
+  elasticsearch-exporter:
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
+    runAsUser: 65534
+    args: ["--es.uri=http://elasticsearch:9200", "--es.indices"]
+    env:
+      ES_USERNAME: vantage_monitor
+    secretEnv:
+      ES_PASSWORD: MONITOR_PASSWORD
+    ports: [9114]
+    resources:
+      requests: { cpu: 25m, memory: 64Mi }
+      limits: { memory: 128Mi }
+
+nodeExporter:
+  enabled: true
+  image: quay.io/prometheus/node-exporter:v1.13.1

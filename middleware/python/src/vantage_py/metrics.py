@@ -1,13 +1,8 @@
-"""
-Vantage Prometheus metrics.
-Pre-built metrics for HTTP, DB queries, and custom business events.
-"""
+"""Prometheus metrics for HTTP, database and business events."""
 
 from typing import Optional
 
 from prometheus_client import Counter, Gauge, Histogram
-
-# ── Standard HTTP metrics (aligned with OTel semantic conventions) ─────────────
 
 HTTP_REQUESTS_TOTAL = Counter(
     "http_requests_total",
@@ -42,8 +37,6 @@ HTTP_RESPONSE_SIZE = Histogram(
     buckets=[64, 256, 1024, 4096, 16384, 65536, 262144, 1048576],
 )
 
-# ── Database metrics ───────────────────────────────────────────────────────────
-
 DB_QUERY_DURATION = Histogram(
     "db_query_duration_seconds",
     "Database query duration in seconds",
@@ -56,14 +49,6 @@ DB_ERRORS_TOTAL = Counter(
     "Total database errors",
     ["operation", "service"],
 )
-
-DB_CONNECTIONS_ACTIVE = Gauge(
-    "db_connections_active",
-    "Active database connections",
-    ["service"],
-)
-
-# ── Business metrics ───────────────────────────────────────────────────────────
 
 BUSINESS_EVENTS_TOTAL = Counter(
     "vantage_business_events_total",
@@ -86,17 +71,7 @@ def track_business_event(
     value: Optional[float] = None,
     metric_name: str = "value",
 ) -> None:
-    """
-    Track a custom business event.
-
-    Usage::
-
-        from vantage_py import track_business_event
-
-        track_business_event("payment_processed", service="payment-svc", status="success", value=250.0)
-        track_business_event("kyc_completed",     service="kyc-svc",     status="approved")
-        track_business_event("order_created",     service="order-svc",   value=1500.0, metric_name="order_amount")
-    """
+    """Count a business event and optionally observe its numeric value."""
     BUSINESS_EVENTS_TOTAL.labels(
         event_type=event_type,
         service=service,

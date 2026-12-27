@@ -1,12 +1,9 @@
-FROM python:3.11-slim
+FROM python:3.12-slim
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY pyproject.toml README.md ./
 COPY src/ ./src/
+RUN pip install --no-cache-dir ".[demo]"
 COPY demo_service.py .
-# Make the vantage_py package importable. (The previous `pip install -e src/`
-# failed because there is no setup.py/pyproject.toml inside src/ - they live at
-# the package root, which is not part of this build context.)
-ENV PYTHONPATH=/app/src
+USER nobody
 EXPOSE 8080
 CMD ["uvicorn", "demo_service:app", "--host", "0.0.0.0", "--port", "8080"]

@@ -1,0 +1,49 @@
+{
+	admin off
+	default_sni {$GATEWAY_HOST}
+	skip_install_trust
+}
+
+(tls) {
+	tls internal
+}
+
+(auth) {
+	basic_auth {
+		vantage {$GATEWAY_HASH}
+	}
+}
+
+{$GATEWAY_HOST}:3000 {
+	import tls
+	reverse_proxy {$GRAFANA_UPSTREAM:grafana:3000}
+}
+
+{$GATEWAY_HOST}:5601 {
+	import tls
+	reverse_proxy {$KIBANA_UPSTREAM:kibana:5601}
+}
+
+{$GATEWAY_HOST}:9090 {
+	import tls
+	import auth
+	reverse_proxy {$PROMETHEUS_UPSTREAM:prometheus:9090}
+}
+
+{$GATEWAY_HOST}:9093 {
+	import tls
+	import auth
+	reverse_proxy {$ALERTMANAGER_UPSTREAM:alertmanager:9093}
+}
+
+{$GATEWAY_HOST}:16686 {
+	import tls
+	import auth
+	reverse_proxy {$JAEGER_UPSTREAM:jaeger:16686}
+}
+
+{$GATEWAY_HOST}:4318 {
+	import tls
+	import auth
+	reverse_proxy {$OTLP_UPSTREAM:otel-collector:4318}
+}

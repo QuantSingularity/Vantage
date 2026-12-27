@@ -1,43 +1,9 @@
 apiVersion: v2
 name: vantage
-description: >
-  Vantage Observability Stack - unified logging, tracing, metrics, and alerting.
-  Includes Fluentd, Elasticsearch, Kibana, OpenTelemetry Collector, Jaeger,
-  Prometheus, Grafana, and Alertmanager.
+description: Vantage observability stack for traces, logs, metrics and alerts
 type: application
-version: 0.1.0
-appVersion: "1.0.0"
-keywords:
-  - observability
-  - logging
-  - tracing
-  - metrics
-  - prometheus
-  - grafana
-  - jaeger
-  - elasticsearch
-  - opentelemetry
-home: https://github.com/abrar/vantage
+version: 0.3.0
+appVersion: "0.1.0"
+keywords: [observability, opentelemetry, jaeger, prometheus, grafana]
 maintainers:
   - name: Abrar Ahmed
-dependencies:
-  - name: elasticsearch
-    version: "8.5.1"
-    repository: "https://helm.elastic.co"
-    condition: elasticsearch.enabled
-  - name: kibana
-    version: "8.5.1"
-    repository: "https://helm.elastic.co"
-    condition: kibana.enabled
-  - name: prometheus
-    version: "25.8.0"
-    repository: "https://prometheus-community.github.io/helm-charts"
-    condition: prometheus.enabled
-  - name: grafana
-    version: "7.3.7"
-    repository: "https://grafana.github.io/helm-charts"
-    condition: grafana.enabled
-  - name: jaeger
-    version: "0.71.14"
-    repository: "https://jaegertracing.github.io/helm-charts"
-    condition: jaeger.enabled

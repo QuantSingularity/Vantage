@@ -3,56 +3,53 @@ global:
   evaluation_interval: 15s
   external_labels:
     stack: vantage
-    environment: "${VANTAGE_ENVIRONMENT}"
 
-# Load alerting rules
 rule_files:
-  - "/etc/prometheus/rules/*.yml"
+  - /etc/prometheus/rules/*.yml
 
-# Alertmanager connection
 alerting:
   alertmanagers:
     - static_configs:
         - targets: ["alertmanager:9093"]
 
 scrape_configs:
-  # ── Vantage Internal ────────────────────────────────────────────────────────
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
-
-  - job_name: otel-collector
-    static_configs:
-      - targets: ["otel-collector:8888"]
-
-  - job_name: otel-collector-metrics-export
-    static_configs:
-      - targets: ["otel-collector:8889"]
-
   - job_name: alertmanager
     static_configs:
       - targets: ["alertmanager:9093"]
-
-  # ── Application Services ────────────────────────────────────────────────────
-  # Services instrumented with Vantage middleware expose /metrics
-  - job_name: vantage-instrumented-services
-    dns_sd_configs:
-      - names:
-          - tasks.demo-service
-        type: A
-        port: 8080
-    relabel_configs:
-      - source_labels: [__address__]
-        target_label: instance
-
-  # ── Infrastructure ──────────────────────────────────────────────────────────
-  - job_name: elasticsearch
-    metrics_path: /_prometheus/metrics
+  - job_name: otel-collector
     static_configs:
-      - targets: ["elasticsearch:9200"]
-
-  # Kafka exporter (if running)
-  - job_name: kafka
-    static_configs:
-      - targets: ["kafka-exporter:9308"]
+      - targets: ["otel-collector:8888"]
+  - job_name: otel-exported
     honor_labels: true
+    static_configs:
+      - targets: ["otel-collector:8889"]
+  - job_name: jaeger
+    static_configs:
+      - targets: ["jaeger:8888"]
+
+  # Instrumented applications, listed in targets/*.yml.
+  - job_name: apps
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.yml"]
+
+  - job_name: node
+    dns_sd_configs:
+      - { names: ["node-exporter"], type: A, port: 9100 }
+  - job_name: elasticsearch
+    static_configs:
+      - targets: ["elasticsearch-exporter:9114"]
+
+  # Optional exporters are discovered by DNS so that a disabled compose profile
+  # produces no target instead of a permanent ServiceDown alert.
+  - job_name: kafka
+    dns_sd_configs:
+      - { names: ["kafka-exporter"], type: A, port: 9308 }
+  - job_name: postgres
+    dns_sd_configs:
+      - { names: ["postgres-exporter"], type: A, port: 9187 }
+  - job_name: redis
+    dns_sd_configs:
+      - { names: ["redis-exporter"], type: A, port: 9121 }

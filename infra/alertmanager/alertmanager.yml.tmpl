@@ -1,0 +1,72 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ["alertname", "job", "severity"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: slack-default
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: slack-critical
+      repeat_interval: 30m
+      continue: true
+    - matchers: ['severity="critical"']
+      receiver: email-critical
+    - matchers: ['team="platform"']
+      receiver: slack-platform
+    - matchers: ['team="data"']
+      receiver: slack-data
+
+receivers:
+  - name: slack-default
+    slack_configs:
+      - &slack
+        api_url: "__SLACK_WEBHOOK_URL__"
+        channel: "#vantage-alerts"
+        send_resolved: true
+        title: "[{{ .Status | toUpper }}] {{ .GroupLabels.alertname }}"
+        text: >-
+          {{ range .Alerts }}{{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          {{ end }}
+  - name: slack-critical
+    slack_configs:
+      - <<: *slack
+        channel: "#vantage-critical"
+  - name: slack-platform
+    slack_configs:
+      - <<: *slack
+        channel: "#platform-alerts"
+  - name: slack-data
+    slack_configs:
+      - <<: *slack
+        channel: "#data-eng-alerts"
+  - name: email-critical
+#email    email_configs:
+#email      - to: "__ALERT_EMAIL__"
+#email        from: "__SMTP_FROM__"
+#email        smarthost: "__SMTP_SMARTHOST__"
+#email        auth_username: "__SMTP_FROM__"
+#email        auth_password: "__SMTP_PASSWORD__"
+
+inhibit_rules:
+  - source_matchers: ['alertname="ServiceDown"']
+    target_matchers: ['alertname=~"HighP99Latency|HighErrorRate"']
+    equal: ["job"]
+  # A critical alert silences the warning it escalates from. The two have
+  # different names, so every pair needs its own rule.
+  - source_matchers: ['alertname="CriticalP99Latency"']
+    target_matchers: ['alertname="HighP99Latency"']
+    equal: ["job", "route"]
+  # CriticalErrorRate is measured per job, so it covers every route of that job.
+  - source_matchers: ['alertname="CriticalErrorRate"']
+    target_matchers: ['alertname="HighErrorRate"']
+    equal: ["job"]
+  - source_matchers: ['alertname="DiskUsageCritical"']
+    target_matchers: ['alertname="DiskUsageHigh"']
+    equal: ["instance", "mountpoint"]
+  - source_matchers: ['alertname="KafkaConsumerLagCritical"']
+    target_matchers: ['alertname="KafkaConsumerLagHigh"']
+    equal: ["consumergroup", "topic"]

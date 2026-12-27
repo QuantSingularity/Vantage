@@ -1,35 +1,4 @@
-"""
-Vantage Python Middleware
-=========================
-Auto-instruments any Python service (FastAPI, Flask, Django, plain ASGI/WSGI)
-with traces, structured logs, and Prometheus metrics using a single import
-and three lines of config.
-
-Usage (FastAPI)
----------------
-    from vantage_py import Vantage
-
-    vantage = Vantage(
-        service_name="payment-service",
-        environment="production",
-        otel_endpoint="http://otel-collector:4317",
-    )
-    vantage.instrument(app)  # app is your FastAPI/Flask/Starlette instance
-
-Usage (plain Python)
---------------------
-    from vantage_py import Vantage
-
-    vantage = Vantage.from_env()   # reads VANTAGE_* env vars
-    logger  = vantage.get_logger("my-module")
-    tracer  = vantage.get_tracer()
-
-    with tracer.start_as_current_span("my-operation") as span:
-        span.set_attribute("user.id", user_id)
-        logger.info("Processing request", extra={"user_id": user_id})
-
-    vantage.track_business_event("payment_processed", labels={"currency": "USD"})
-"""
+"""Vantage: traces, structured logs and metrics for Python services."""
 
 from .config import VantageConfig
 from .core import Vantage

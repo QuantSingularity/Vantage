@@ -1,76 +1,76 @@
 "use strict";
 
-/**
- * Vantage Node.js Demo Service
- * Three-line integration example.
- */
-
-const express = require("express");
 const { Vantage } = require("./index");
 
-// ── Three lines of Vantage config ─────────────────────────────────────────────
-const vantage = Vantage.fromEnv(); // reads VANTAGE_* env vars
-const app = express();
-vantage.instrument(app); // auto-instruments traces + metrics + logs
-// ─────────────────────────────────────────────────────────────────────────────
+// Created before express is required so that its routes are traced.
+const vantage = Vantage.fromEnv();
+const express = require("express");
 
+const app = express();
+vantage.instrument(app);
 app.use(express.json());
 
 const logger = vantage.getLogger("demo");
 const tracer = vantage.getTracer();
 
-app.get("/", (req, res) => {
+app.get("/", (_req, res) => {
   res.json({ service: "vantage-node-demo", status: "ok" });
 });
 
 app.get("/orders/:orderId", (req, res) => {
   tracer.startActiveSpan("fetch-order", (span) => {
     span.setAttribute("order.id", req.params.orderId);
-
     setTimeout(() => {
-      const amount = (Math.random() * 5000).toFixed(2);
+      const amount = Number((Math.random() * 5000).toFixed(2));
       logger.info("Order fetched", { orderId: req.params.orderId, amount });
       vantage.trackBusinessEvent(
         "order_fetched",
         "success",
-        parseFloat(amount),
+        amount,
         "order_amount",
       );
       span.end();
-      res.json({ orderId: req.params.orderId, amount: parseFloat(amount) });
+      res.json({ orderId: req.params.orderId, amount });
     }, Math.random() * 80);
   });
 });
 
 app.post("/payments", (req, res) => {
-  const { amount = 100 } = req.body;
+  const amount = Number(req.body?.amount ?? 100);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ error: "amount must be a positive number" });
+  }
   const success = Math.random() > 0.05;
-
-  setTimeout(() => {
-    if (!success) {
-      vantage.trackBusinessEvent("payment_processed", "failed", amount);
-      logger.error("Payment failed", { amount });
-      return res.status(500).json({ error: "Gateway error" });
-    }
+  return setTimeout(() => {
+    const status = success ? "success" : "failed";
     vantage.trackBusinessEvent(
       "payment_processed",
-      "success",
+      status,
       amount,
       "payment_amount",
     );
-    logger.info("Payment processed", { amount });
-    res.json({ status: "success", amount });
+    logger.info("Payment processed", { amount, status });
+    if (!success) return res.status(500).json({ error: "Gateway error" });
+    return res.json({ status, amount });
   }, Math.random() * 150);
 });
 
-app.get("/error", (req, res) => {
+app.get("/error", (_req, res) => {
   logger.error("Deliberate error triggered");
   res.status(500).json({ error: "Deliberate error for alert testing" });
 });
 
-const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
-  logger.info(`Vantage Node demo running on :${PORT}`);
+const port = process.env.PORT || 3001;
+const server = app.listen(port, () => {
+  logger.info(`Vantage Node demo running on :${port}`);
 });
 
-module.exports = app;
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    server.close(async () => {
+      await vantage.shutdown();
+      process.exit(0);
+    });
+    server.closeIdleConnections();
+  });
+}

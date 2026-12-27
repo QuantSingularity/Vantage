@@ -1,0 +1,188 @@
+groups:
+  - name: vantage.service_availability
+    interval: 30s
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Service {{ $labels.job }} is DOWN"
+          description: >
+            Instance {{ $labels.instance }} of job {{ $labels.job }} has been
+            unreachable for more than 1 minute.
+
+      - alert: ServiceFlapping
+        expr: changes(up[10m]) > 4
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Service {{ $labels.job }} is flapping"
+          description: >
+            {{ $labels.job }} has changed up/down state more than 4 times
+            in the last 10 minutes - possible crash-loop.
+  - name: vantage.latency
+    interval: 30s
+    rules:
+      - alert: HighP99Latency
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, job, route)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "High p99 latency on {{ $labels.job }}"
+          description: >
+            p99 latency for {{ $labels.job }} route {{ $labels.route }} is
+            {{ $value | humanizeDuration }} - threshold is 500ms.
+
+      - alert: CriticalP99Latency
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, job, route)
+          ) > 2.0
+        for: 3m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "Critical p99 latency on {{ $labels.job }}"
+          description: >
+            p99 latency for {{ $labels.job }} has exceeded 2 seconds.
+            Immediate investigation required.
+  - name: vantage.error_rate
+    interval: 30s
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m])) by (job, route)
+            /
+            sum(rate(http_requests_total[5m])) by (job, route)
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "Error rate > 1% on {{ $labels.job }}"
+          description: >
+            {{ $labels.job }} route {{ $labels.route }} has a 5xx error rate of
+            {{ $value | humanizePercentage }} - threshold is 1%.
+
+      - alert: CriticalErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m])) by (job)
+            /
+            sum(rate(http_requests_total[5m])) by (job)
+          ) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "Critical error rate on {{ $labels.job }}"
+          description: >
+            {{ $labels.job }} has a 5xx error rate of
+            {{ $value | humanizePercentage }} - exceeds 5% critical threshold.
+  - name: vantage.disk
+    interval: 60s
+    rules:
+      - alert: DiskUsageHigh
+        expr: |
+          (
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          )
+          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          > 0.80
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Disk usage above 80% on {{ $labels.instance }}"
+          description: >
+            Disk {{ $labels.mountpoint }} on {{ $labels.instance }} is
+            {{ $value | humanizePercentage }} full.
+
+      - alert: DiskUsageCritical
+        expr: |
+          (
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          )
+          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          > 0.95
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Disk critically full on {{ $labels.instance }}"
+          description: >
+            Disk {{ $labels.mountpoint }} on {{ $labels.instance }} is
+            {{ $value | humanizePercentage }} full - immediate action required.
+  - name: vantage.kafka
+    interval: 30s
+    rules:
+      - alert: KafkaConsumerLagHigh
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 10000
+        for: 10m
+        labels:
+          severity: warning
+          team: data
+        annotations:
+          summary: "High Kafka consumer lag for {{ $labels.consumergroup }}"
+          description: >
+            Consumer group {{ $labels.consumergroup }} on topic {{ $labels.topic }}
+            has a lag of {{ $value }} messages.
+
+      - alert: KafkaConsumerLagCritical
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 100000
+        for: 5m
+        labels:
+          severity: critical
+          team: data
+        annotations:
+          summary: "Critical Kafka consumer lag"
+          description: >
+            Consumer group {{ $labels.consumergroup }} lag is {{ $value }}.
+            Consumers may be down or severely underprovisioned.
+  - name: vantage.database
+    interval: 30s
+    rules:
+      - alert: PostgresSlowQueries
+        expr: pg_stat_activity_max_tx_duration > 30
+        for: 5m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "Slow PostgreSQL queries on {{ $labels.instance }}"
+          description: >
+            Transactions running longer than 30 seconds detected.
+
+      - alert: PostgresConnectionsHigh
+        expr: |
+          sum by (instance) (pg_stat_database_numbackends)
+          / sum by (instance) (pg_settings_max_connections) > 0.80
+        for: 5m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "PostgreSQL connections above 80%"
+          description: >
+            {{ $labels.instance }} is using {{ $value | humanizePercentage }}
+            of available connections.

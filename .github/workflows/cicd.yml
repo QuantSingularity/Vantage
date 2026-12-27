@@ -1,58 +1,504 @@
-name: CI
+name: CI/CD
 
 on:
   push:
     branches: [main, develop]
+    tags: ["v*.*.*"]
   pull_request:
     branches: [main, develop]
+  schedule:
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # ============================================================
-  # Code Quality Checks (Python & Prettier)
-  # ============================================================
-  code_quality:
-    name: Code Quality Checks
+  lint:
+    name: Code quality
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: pip install autoflake==2.3.1 black==25.11.0
+      - run: black --check .
+      - run: autoflake --check --recursive --remove-all-unused-imports --remove-unused-variables .
+      - run: npx --yes prettier@3.6.2 --check "**/*.{js,ts,json,md,yml,yaml}"
 
-      - name: Install Python formatters
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install autoflake black==25.11.0
+  scripts:
+    name: Scripts and workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck start.sh scripts/*.sh infra/*/*.sh
+      - run: python3 -m compileall -q scripts
+      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7
+      - run: sh scripts/check-versions.sh
+      - name: Tag matches package versions
+        if: github.ref_type == 'tag'
+        run: sh scripts/check-versions.sh "${GITHUB_REF_NAME#v}"
 
-      - name: Check Python Code Quality
-        shell: bash
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-docs.py
+
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[test]"
+        working-directory: middleware/python
+      - run: pytest -q --cov=vantage_py --cov-report=term-missing --cov-fail-under=85
+        working-directory: middleware/python
+
+  node:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.15.0", "22", "24"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: middleware/node/package-lock.json
+      - run: npm ci
+        working-directory: middleware/node
+      - run: npm run lint
+        working-directory: middleware/node
+      - run: npm test
+        working-directory: middleware/node
+      - name: Test against Express 4
+        run: npm install --no-save express@4 && npx jest
+        working-directory: middleware/node
+
+  packages:
+    name: Package install
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: sh scripts/verify-packages.sh
+
+  infrastructure:
+    name: Infrastructure configs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/validate-configs.sh
+
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - run: helm lint --strict helm
+      - name: Validate rendered manifests
         run: |
           set -euo pipefail
-          echo "=== Running autoflake check ==="
-          autoflake --remove-all-unused-imports --remove-unused-variables --recursive --check .
-          echo "=== Running black check ==="
-          black . --check
+          validate() {
+            docker run --rm -i ghcr.io/yannh/kubeconform:v0.6.7 -strict -summary -
+          }
+          helm template vantage helm --namespace observability | validate
+          helm template vantage helm --namespace observability \
+            --set ingress.enabled=true --set ingress.tlsSecretName=tls \
+            --set nodeExporter.enabled=false \
+            --set 'scrapeTargets[0].job=api' --set 'scrapeTargets[0].targets={api:80}' |
+            validate
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+  security:
+    name: Security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: "20"
-
-      - name: Install Global Formatters
-        run: npm install -g prettier prettier-plugin-solidity
-
-      - name: Run Global Prettier Check
-        shell: bash
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: middleware/node/package-lock.json
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Audit Python dependencies
         run: |
-          set -euo pipefail
-          NODE_GLOBAL=$(npm root -g)
-          echo "=== Running Prettier check ==="
-          prettier --plugin="$NODE_GLOBAL/prettier-plugin-solidity/dist/index.js" \
-            --check "**/*.{js,jsx,ts,tsx,json,html,css,md,yml,yaml}"
+          python -m venv /tmp/audit
+          /tmp/audit/bin/pip install -q --upgrade pip
+          /tmp/audit/bin/pip install -q "./middleware/python[all]" pip-audit
+          /tmp/audit/bin/pip-audit --skip-editable
+      - name: Audit Node dependencies
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: middleware/node
+      - name: Scan for secrets and misconfiguration
+        run: |
+          trivy() {
+            docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.77.0 "$@"
+          }
+          trivy fs --scanners secret --exit-code 1 .
+          mkdir -p rendered
+          helm template vantage helm --namespace observability > rendered/all.yaml
+          trivy config --severity HIGH,CRITICAL --exit-code 1 infra
+          trivy config --severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore rendered
+
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  images:
+    name: Image scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build project images
+        run: |
+          docker build -t vantage-fluentd:ci infra/fluentd
+          docker build -t vantage-demo-python:ci -f middleware/python/Dockerfile.demo middleware/python
+          docker build -t vantage-demo-node:ci -f middleware/node/Dockerfile.demo middleware/node
+      - name: Scan project images
+        run: |
+          for image in vantage-fluentd:ci vantage-demo-python:ci vantage-demo-node:ci; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+              image --severity CRITICAL --ignore-unfixed --exit-code 1 "$image"
+          done
+      - name: Report third party images
+        run: |
+          sh scripts/init-env.sh
+          for image in $(docker compose config --images | grep -v '^vantage' | sort -u); do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+              image --severity HIGH,CRITICAL --ignore-unfixed "$image"
+          done
+
+  smoke:
+    name: End to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint, scripts, python, node, infrastructure]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make up-ci
+      - run: python3 scripts/smoke.py
+        env:
+          SMOKE_TIMEOUT: "600"
+          ALERT_SINK_URL: http://localhost:9099
+      - name: Collect logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color > compose.log
+          tail -n 200 compose.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: compose-logs
+          path: compose.log
+      - if: always()
+        run: docker compose down -v
+
+  gateway:
+    name: TLS gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint, scripts, python, node, infrastructure]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make up-secure
+      - name: Check TLS and authentication
+        run: |
+          set -a
+          . ./.env
+          set +a
+          compose="docker compose -f docker-compose.yml -f docker-compose.secure.yml"
+          ca=/data/caddy/pki/authorities/local/root.crt
+          for attempt in $(seq 1 30); do
+            $compose cp "gateway:$ca" root.crt && break
+            sleep 5
+          done
+          sh scripts/check-gateway.sh root.crt
+      - if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.secure.yml logs --tail=100
+      - if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.secure.yml down -v
+
+  helm-install:
+    name: Helm install on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    needs: [helm, infrastructure]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+      - name: Build and load the Fluentd image
+        run: |
+          docker build -t vantage-fluentd:0.1.0 infra/fluentd
+          kind load docker-image vantage-fluentd:0.1.0 --name chart-testing
+      - name: Install the chart
+        run: |
+          helm install vantage helm --namespace observability --create-namespace \
+            --wait --timeout 15m
+          kubectl -n observability wait --for=condition=complete job/es-bootstrap-1 --timeout=10m
+      - name: Upgrade keeps generated passwords
+        run: |
+          read_password() {
+            kubectl -n observability get secret vantage-passwords -o jsonpath='{.data.ELASTIC_PASSWORD}'
+          }
+          before=$(read_password)
+          helm upgrade vantage helm --namespace observability --wait --timeout 10m
+          test "$before" = "$(read_password)"
+      - name: Diagnose
+        if: failure()
+        run: |
+          kubectl -n observability get pods,jobs,pvc
+          kubectl -n observability get events --sort-by=.lastTimestamp | tail -n 40
+          for workload in $(kubectl -n observability get deploy,job -o name); do
+            echo "== $workload"
+            kubectl -n observability logs "$workload" --tail=40 || true
+          done
+
+  codeql:
+    name: CodeQL ${{ matrix.language }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+  ci-success:
+    name: CI success
+    if: always()
+    needs:
+      [
+        codeql,
+        lint,
+        scripts,
+        docs,
+        python,
+        node,
+        packages,
+        infrastructure,
+        helm,
+        security,
+        dependency-review,
+        images,
+        smoke,
+        gateway,
+        helm-install,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have passed or been skipped on purpose
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          case "$RESULTS" in
+            *failure* | *cancelled*) exit 1 ;;
+          esac
+
+  release-build:
+    name: Build release packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.ci-success.result == 'success'
+    needs: ci-success
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Build
+        run: |
+          pip install build
+          python -m build --outdir dist/python middleware/python
+          mkdir -p dist/node
+          (cd middleware/node && npm pack --pack-destination ../../dist/node)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*/*"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: dist/
+
+  pypi:
+    name: Publish to PyPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.release-build.result == 'success' &&
+      vars.PUBLISH_PYPI == 'true'
+    needs: release-build
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/python
+
+  artifacts:
+    name: Publish Fluentd image and Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.ci-success.result == 'success'
+    needs: ci-success
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Push to GitHub Container Registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$registry/vantage-fluentd:$version" infra/fluentd
+          docker push "$registry/vantage-fluentd:$version"
+          # The packaged chart must point at the image pushed above.
+          image="$registry/vantage-fluentd:$version"
+          sed -i "s|image: vantage-fluentd:.*|image: $image|" helm/values.yaml
+          grep -q "image: $image\$" helm/values.yaml
+          helm package helm --version "$version" --app-version "$version" --destination chart
+          helm push "chart/vantage-$version.tgz" "oci://$registry/charts"
+
+  github-release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.release-build.result == 'success' && needs.artifacts.result == 'success'
+    needs: [release-build, artifacts]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*/* --verify-tag --generate-notes

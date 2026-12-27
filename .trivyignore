@@ -1,0 +1,6 @@
+# node-exporter mounts the host filesystem read-only to report disk usage.
+KSV-0121
+# Read-only root filesystems need each image's writable paths verified on a cluster.
+KSV-0014
+# False positive: these ConfigMaps reference secret variables, not secret values.
+KSV-0109

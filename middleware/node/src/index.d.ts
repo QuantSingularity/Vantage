@@ -10,7 +10,6 @@ export interface VantageOptions {
   fluentdHost?: string;
   fluentdPort?: number;
   sampleRate?: number;
-  metricsPort?: number;
   logLevel?: "debug" | "info" | "warn" | "error";
   logFormat?: "json" | "text";
 }
@@ -38,6 +37,8 @@ export interface Metrics {
   httpRequestsTotal: unknown;
   httpRequestDuration: unknown;
   httpRequestsInFlight: unknown;
+  httpRequestSize: unknown;
+  httpResponseSize: unknown;
   dbQueryDuration: unknown;
   dbErrorsTotal: unknown;
   businessEventsTotal: unknown;
@@ -58,6 +59,10 @@ export declare class VantageConfig {
   environment: string;
   version: string;
   otelEndpoint: string;
+  otelHttp: string;
+  useGrpc: boolean;
+  fluentdHost: string;
+  fluentdPort: number;
   sampleRate: number;
   logLevel: string;
   logFormat: string;
@@ -82,3 +87,23 @@ export declare class Vantage {
 
 export declare function getLogger(name?: string): Logger;
 export declare function getMetrics(): Metrics;
+
+export interface TraceDbOptions {
+  dbSystem?: string;
+  service?: string;
+}
+
+export declare function traceDb<T>(
+  operation: string,
+  table: string,
+  fn: (span: Span) => Promise<T> | T,
+  opts?: TraceDbOptions,
+): Promise<T>;
+
+export declare function traceDbFn(
+  operation: string,
+  table: string,
+  opts?: TraceDbOptions,
+): <A extends unknown[], R>(
+  fn: (...args: A) => R,
+) => (...args: A) => Promise<Awaited<R>>;

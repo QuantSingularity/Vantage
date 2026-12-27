@@ -37,8 +37,6 @@ function makeApp(serviceName = "test-svc") {
   return app;
 }
 
-// ── Health & Routing ──────────────────────────────────────────────────────────
-
 describe("Integration: basic routing", () => {
   let app;
   beforeAll(() => {
@@ -64,8 +62,6 @@ describe("Integration: basic routing", () => {
   });
 });
 
-// ── Metrics Endpoint ─────────────────────────────────────────────────────────
-
 describe("Integration: /metrics endpoint", () => {
   let app;
   beforeAll(() => {
@@ -87,8 +83,6 @@ describe("Integration: /metrics endpoint", () => {
     expect(res.text).toContain("nodejs_");
   });
 });
-
-// ── Request Metrics ───────────────────────────────────────────────────────────
 
 describe("Integration: request metrics recorded", () => {
   let app, metrics;
@@ -120,8 +114,6 @@ describe("Integration: request metrics recorded", () => {
   });
 });
 
-// ── Business Events ───────────────────────────────────────────────────────────
-
 describe("Integration: business event tracking", () => {
   let app;
   beforeAll(() => {
@@ -136,8 +128,6 @@ describe("Integration: business event tracking", () => {
     expect(metricsRes.text).toContain("vantage_business_events_total");
   });
 });
-
-// ── DB Tracer ─────────────────────────────────────────────────────────────────
 
 describe("Unit: traceDb helper", () => {
   test("traceDb resolves and returns fn result", async () => {
@@ -169,8 +159,6 @@ describe("Unit: traceDb helper", () => {
   });
 
   test("traceDb records db_query_duration_seconds metric", async () => {
-    const metrics = getMetrics();
-
     await traceDb(
       "SELECT",
       "products",
@@ -200,8 +188,6 @@ describe("Unit: traceDb helper", () => {
     expect(user.name).toBe("Alice");
   });
 });
-
-// ── Vantage Class ─────────────────────────────────────────────────────────────
 
 describe("Unit: Vantage class", () => {
   test("fromEnv() reads VANTAGE_SERVICE_NAME", () => {

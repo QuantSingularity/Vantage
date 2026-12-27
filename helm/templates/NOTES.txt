@@ -1,68 +1,14 @@
-╔══════════════════════════════════════════════════════════════════╗
-║             Vantage Observability Stack Deployed                 ║
-╚══════════════════════════════════════════════════════════════════╝
+Vantage is installing into namespace {{ .Release.Namespace }}.
 
-Release:   {{ .Release.Name }}
-Namespace: {{ .Release.Namespace }}
-Version:   {{ .Chart.Version }}
+Grafana password:
+  kubectl -n {{ .Release.Namespace }} get secret vantage-grafana -o jsonpath='{.data.GF_SECURITY_ADMIN_PASSWORD}' | base64 -d
 
-─── Access UIs ────────────────────────────────────────────────────
+Elasticsearch and Kibana password (user elastic):
+  kubectl -n {{ .Release.Namespace }} get secret vantage-passwords -o jsonpath='{.data.ELASTIC_PASSWORD}' | base64 -d
 
-{{- if .Values.grafana.enabled }}
-Grafana (dashboards):
-  kubectl port-forward svc/{{ .Release.Name }}-grafana 3000:80 -n {{ .Release.Namespace }}
-  Open: http://localhost:3000
-  Login: admin / {{ .Values.grafana.adminPassword }}
-{{- end }}
+Open Grafana:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/grafana 3000:3000
 
-{{- if .Values.kibana.enabled }}
-Kibana (log search):
-  kubectl port-forward svc/{{ .Release.Name }}-kibana 5601:5601 -n {{ .Release.Namespace }}
-  Open: http://localhost:5601
-{{- end }}
-
-{{- if .Values.jaeger.enabled }}
-Jaeger (distributed traces):
-  kubectl port-forward svc/{{ .Release.Name }}-jaeger-query 16686:16686 -n {{ .Release.Namespace }}
-  Open: http://localhost:16686
-{{- end }}
-
-{{- if .Values.prometheus.enabled }}
-Prometheus:
-  kubectl port-forward svc/{{ .Release.Name }}-prometheus-server 9090:80 -n {{ .Release.Namespace }}
-  Open: http://localhost:9090
-{{- end }}
-
-─── Instrument Your Services ──────────────────────────────────────
-
-Python (FastAPI/Flask):
-  pip install vantage-py[all]
-
-  from vantage_py import Vantage
-  vantage = Vantage(
-      service_name  = "my-service",
-      environment   = "{{ .Values.global.environment }}",
-      otel_endpoint = "http://{{ .Release.Name }}-vantage-otel-collector.{{ .Release.Namespace }}:4317",
-  )
-  vantage.instrument(app)
-
-Node.js (Express):
-  npm install vantage-node
-
-  const { Vantage } = require('vantage-node');
-  const vantage = new Vantage({
-    serviceName:  'my-service',
-    environment:  '{{ .Values.global.environment }}',
-    otelEndpoint: 'http://{{ .Release.Name }}-vantage-otel-collector.{{ .Release.Namespace }}:4317',
-  });
-  vantage.instrument(app);
-
-─── Pre-built Alerts ──────────────────────────────────────────────
-  • ServiceDown          - service unreachable > 1 min     → critical
-  • HighP99Latency       - p99 > 500ms for 5 min           → warning
-  • HighErrorRate        - 5xx rate > 1% for 5 min         → warning
-  • DiskUsageHigh        - disk > 80% for 10 min           → warning
-  • KafkaConsumerLagHigh - consumer lag > 10k for 10 min   → warning
-
-─── Docs ──────────────────────────────────────────────────────────
-  Full README: https://github.com/abrar/vantage
+Point applications at:
+  VANTAGE_OTEL_ENDPOINT=http://otel-collector.{{ .Release.Namespace }}:4317
+  VANTAGE_FLUENTD_HOST=fluentd.{{ .Release.Namespace }}

@@ -1,160 +1,137 @@
 "use strict";
 
+const os = require("node:os");
 const winston = require("winston");
+const Transport = require("winston-transport");
 
-let _config = null;
-const _loggers = {};
+const hostname = os.hostname();
+const loggers = new Map();
+let config = null;
+let sender = null;
 
-/**
- * JSON log format that injects OTel trace/span IDs for log-trace correlation.
- */
 const vantageFormat = winston.format((info) => {
-  // Inject trace context if OTel is active
   try {
     const api = require("@opentelemetry/api");
-    const span = api.trace.getActiveSpan();
-    if (span) {
-      const ctx = span.spanContext();
-      if (api.isSpanContextValid(ctx)) {
-        info.trace_id = ctx.traceId;
-        info.span_id = ctx.spanId;
-      }
+    const context = api.trace.getActiveSpan()?.spanContext();
+    if (context && api.isSpanContextValid(context)) {
+      info.trace_id = context.traceId;
+      info.span_id = context.spanId;
     }
-  } catch (_) {}
-
-  // Add standard fields
-  if (_config) {
-    info.service = _config.serviceName;
-    info.environment = _config.environment;
-    info.version = _config.version;
+  } catch {
+    // tracing is optional
   }
-  info.host = require("os").hostname();
+  if (config) {
+    info.service = config.serviceName;
+    info.environment = config.environment;
+    info.version = config.version;
+  }
+  info.host = hostname;
   info["@timestamp"] = new Date().toISOString();
-
   return info;
 });
 
-/**
- * Fluentd transport for Winston.
- * Forwards log records to Fluentd TCP input.
- */
-class FluentdTransport extends winston.Transport {
-  constructor(opts = {}) {
-    super(opts);
-    this.tag = opts.tag || "vantage.node";
-    this.host = opts.host || "localhost";
-    this.port = opts.port || 24224;
-    this._client = null;
-    this._initClient();
-  }
+const serialisable = (info) =>
+  JSON.parse(
+    JSON.stringify(info, (_key, value) => {
+      if (typeof value === "bigint") return value.toString();
+      if (value instanceof Error) {
+        return { message: value.message, stack: value.stack };
+      }
+      return value;
+    }),
+  );
 
-  _initClient() {
-    try {
-      const fluent = require("fluent-logger");
-      this._client = fluent.createFluentSender(this.tag, {
-        host: this.host,
-        port: this.port,
-        timeout: 3.0,
-        reconnectInterval: 600000,
-      });
-    } catch (_) {
-      // fluent-logger not available - silently skip
-    }
+class FluentdTransport extends Transport {
+  constructor(client) {
+    super();
+    this.client = client;
   }
 
   log(info, callback) {
-    if (this._client) {
-      try {
-        this._client.emit("log", info);
-      } catch (_) {}
+    try {
+      this.client.emit("log", serialisable(info));
+    } catch (error) {
+      process.stderr.write(`vantage: log not forwarded: ${error.message}\n`);
     }
     callback();
   }
-
-  close() {
-    if (this._client && typeof this._client.end === "function") {
-      try {
-        this._client.end();
-      } catch (_) {}
-    }
-    this._client = null;
-  }
 }
 
-/**
- * Initialise the logger subsystem.
- * Called internally by Vantage.
- */
-function _init(cfg) {
-  _config = cfg;
+function createSender(cfg) {
+  const fluent = require("fluent-logger");
+  const client = fluent.createFluentSender(`vantage.${cfg.serviceName}`, {
+    host: cfg.fluentdHost,
+    port: cfg.fluentdPort,
+    timeout: 3,
+    reconnectInterval: 5000,
+    messageQueueSizeLimit: 10000,
+  });
+  client.on("error", () => {});
+  return client;
 }
 
-/**
- * Close all logger transports (notably the Fluentd TCP socket) and clear the
- * registry. Without this the Fluentd sender keeps the Node event loop alive,
- * so a process/test run never exits cleanly.
- */
-function _shutdown() {
-  for (const name of Object.keys(_loggers)) {
-    const logger = _loggers[name];
-    for (const t of logger.transports || []) {
-      if (typeof t.close === "function") {
-        try {
-          t.close();
-        } catch (_) {}
-      }
-    }
-    try {
-      logger.close();
-    } catch (_) {}
-    delete _loggers[name];
-  }
-}
-
-/**
- * Get a structured logger instance.
- *
- * @param {string} name - Logger name / module identifier
- * @returns {winston.Logger}
- *
- * Usage:
- *   const logger = getLogger('payments');
- *   logger.info('Payment processed', { orderId: 'o_123', amount: 99.99 });
- *   logger.error('Payment failed',   { error: err.message });
- */
-function getLogger(name = "vantage") {
-  if (_loggers[name]) return _loggers[name];
-
-  const cfg = _config || {};
-
+function options(name) {
+  const json = config?.logFormat !== "text";
   const transports = [
     new winston.transports.Console({
-      format:
-        cfg.logFormat === "json"
-          ? winston.format.combine(vantageFormat(), winston.format.json())
-          : winston.format.combine(vantageFormat(), winston.format.simple()),
+      format: json ? winston.format.json() : winston.format.simple(),
     }),
   ];
+  if (sender) transports.push(new FluentdTransport(sender));
 
-  // Add Fluentd transport if host configured
-  if (cfg.fluentdHost && cfg.fluentdHost !== "") {
-    transports.push(
-      new FluentdTransport({
-        tag: `vantage.${cfg.serviceName || "node"}`,
-        host: cfg.fluentdHost,
-        port: cfg.fluentdPort || 24224,
-      }),
-    );
-  }
-
-  const logger = winston.createLogger({
-    level: cfg.logLevel || "info",
+  return {
+    level: config?.logLevel ?? "info",
+    format: winston.format.combine(
+      winston.format.errors({ stack: true }),
+      vantageFormat(),
+    ),
     defaultMeta: { logger: name },
     transports,
-  });
-
-  _loggers[name] = logger;
-  return logger;
+  };
 }
 
-module.exports = { getLogger, _init, _shutdown };
+function closeSender() {
+  if (!sender) return Promise.resolve();
+  const current = sender;
+  sender = null;
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 3000);
+    timer.unref();
+    // end() only drains the queue when it is given a final record.
+    const farewell = {
+      level: "info",
+      message: "Vantage log forwarding closed",
+      service: config?.serviceName,
+      "@timestamp": new Date().toISOString(),
+    };
+    current.end("log", farewell, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+function init(cfg) {
+  closeSender();
+  config = cfg;
+  if (cfg.fluentdHost) sender = createSender(cfg);
+  for (const [name, logger] of loggers) logger.configure(options(name));
+}
+
+function shutdown() {
+  for (const logger of loggers.values()) {
+    for (const transport of [...logger.transports]) {
+      if (transport instanceof FluentdTransport) logger.remove(transport);
+    }
+  }
+  return closeSender();
+}
+
+function getLogger(name = "vantage") {
+  if (!loggers.has(name)) {
+    loggers.set(name, winston.createLogger(options(name)));
+  }
+  return loggers.get(name);
+}
+
+module.exports = { getLogger, _init: init, _shutdown: shutdown };

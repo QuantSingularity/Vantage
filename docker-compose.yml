@@ -1,8 +1,8 @@
-version: "3.9"
+name: vantage
 
-# ─── Vantage Observability Stack ──────────────────────────────────────────────
-# Centralized logging, distributed tracing, metrics, and alerting.
-# Start everything: docker compose up -d
+x-service: &service
+  networks: [vantage-net]
+  restart: unless-stopped
 
 networks:
   vantage-net:
@@ -15,247 +15,231 @@ volumes:
   jaeger_data:
 
 services:
-  # ── Elasticsearch (log + trace storage) ─────────────────────────────────────
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
-    container_name: vantage-elasticsearch
+    <<: *service
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
     environment:
       - discovery.type=single-node
-      - xpack.security.enabled=false
+      - xpack.security.enabled=true
+      - xpack.security.enrollment.enabled=false
       - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?run scripts/init-env.sh}
       - ES_JAVA_OPTS=-Xms512m -Xmx512m
-      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-vantage_elastic}
     volumes:
       - es_data:/usr/share/elasticsearch/data
     ports:
-      - "9200:9200"
-    networks:
-      - vantage-net
+      - "${BIND_ADDRESS:-127.0.0.1}:9200:9200"
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\":\"green\"\\|\"status\":\"yellow\"'",
+          'curl -sf -u "elastic:$$ELASTIC_PASSWORD" ''http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s''',
         ]
       interval: 20s
       timeout: 10s
-      retries: 10
-    ulimits:
-      memlock:
-        soft: -1
-        hard: -1
+      retries: 15
 
-  # ── Kibana (log visualisation) ───────────────────────────────────────────────
   kibana:
-    image: docker.elastic.co/kibana/kibana:8.13.0
-    container_name: vantage-kibana
+    <<: *service
+    image: docker.elastic.co/kibana/kibana:8.19.26
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-      - XPACK_SECURITY_ENABLED=false
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_PASSWORD:?run scripts/init-env.sh}
     ports:
-      - "5601:5601"
+      - "${BIND_ADDRESS:-127.0.0.1}:5601:5601"
     depends_on:
       elasticsearch:
         condition: service_healthy
-    networks:
-      - vantage-net
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "curl -s http://localhost:5601/api/status | grep -q 'available'",
+          'curl -s http://localhost:5601/api/status | grep -q ''"level":"available"''',
         ]
-      interval: 30s
+      interval: 20s
       timeout: 10s
-      retries: 10
+      retries: 20
 
-  # ── Fluentd (log aggregation + routing) ─────────────────────────────────────
-  fluentd:
-    build:
-      context: ./infra/fluentd
-      dockerfile: Dockerfile
-    container_name: vantage-fluentd
-    ports:
-      - "24224:24224" # forward input (TCP)
-      - "24224:24224/udp"
-      - "9880:9880" # HTTP input
-    volumes:
-      - ./infra/fluentd/fluent.conf:/fluentd/etc/fluent.conf
-    depends_on:
-      elasticsearch:
-        condition: service_healthy
-    networks:
-      - vantage-net
-    restart: unless-stopped
-
-  # ── OpenTelemetry Collector ──────────────────────────────────────────────────
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.99.0
-    container_name: vantage-otel-collector
-    command: ["--config=/etc/otel/config.yml"]
-    volumes:
-      - ./infra/otel/config.yml:/etc/otel/config.yml
-    ports:
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
-      - "8888:8888" # OTel collector metrics
-      - "8889:8889" # Prometheus exporter
-      - "55679:55679" # zPages
-    depends_on:
-      - jaeger
-      - elasticsearch
-    networks:
-      - vantage-net
-    restart: unless-stopped
-
-  # ── Jaeger (distributed tracing) ────────────────────────────────────────────
-  jaeger:
-    image: jaegertracing/all-in-one:1.57
-    container_name: vantage-jaeger
-    environment:
-      - COLLECTOR_OTLP_ENABLED=true
-      - SPAN_STORAGE_TYPE=badger
-      - BADGER_EPHEMERAL=false
-      - BADGER_DIRECTORY_VALUE=/badger/data
-      - BADGER_DIRECTORY_KEY=/badger/key
-    volumes:
-      - jaeger_data:/badger
-    ports:
-      - "16686:16686" # Jaeger UI
-      - "14268:14268" # HTTP collector
-      - "14250:14250" # gRPC collector
-    networks:
-      - vantage-net
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:16686/ > /dev/null"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-
-  # ── Prometheus (metrics) ─────────────────────────────────────────────────────
-  prometheus:
-    image: prom/prometheus:v2.51.0
-    container_name: vantage-prometheus
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--storage.tsdb.path=/prometheus"
-      - "--web.enable-lifecycle"
-      - "--web.enable-admin-api"
-    volumes:
-      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
-      - ./infra/prometheus/rules:/etc/prometheus/rules
-      - prometheus_data:/prometheus
-    ports:
-      - "9090:9090"
-    networks:
-      - vantage-net
-    restart: unless-stopped
-
-  # ── Alertmanager (alert routing) ─────────────────────────────────────────────
-  alertmanager:
-    image: prom/alertmanager:v0.27.0
-    container_name: vantage-alertmanager
-    command:
-      - "--config.file=/etc/alertmanager/alertmanager.yml"
-      - "--storage.path=/alertmanager"
-    volumes:
-      - ./infra/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml
-    ports:
-      - "9093:9093"
-    networks:
-      - vantage-net
-    restart: unless-stopped
-
-  # ── Grafana (dashboards) ─────────────────────────────────────────────────────
-  grafana:
-    image: grafana/grafana:10.4.0
-    container_name: vantage-grafana
-    environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-vantage_grafana}
-      - GF_USERS_ALLOW_SIGN_UP=false
-      - GF_FEATURE_TOGGLES_ENABLE=traceqlEditor
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./infra/grafana/provisioning:/etc/grafana/provisioning
-    ports:
-      - "3000:3000"
-    depends_on:
-      - prometheus
-    networks:
-      - vantage-net
-    restart: unless-stopped
-
-  # ── Kafka Exporter (exposes Kafka consumer lag to Prometheus) ─────────────────
-  kafka-exporter:
-    image: danielqsj/kafka-exporter:latest
-    container_name: vantage-kafka-exporter
-    command:
-      - "--kafka.server=kafka:29092"
-    ports:
-      - "9308:9308"
-    networks:
-      - vantage-net
-    restart: unless-stopped
-    # Only enable if Kafka is running in your stack; comment out otherwise.
-    profiles: ["kafka"]
-
-  # ── Elasticsearch Bootstrap (ILM + index templates + Kibana patterns) ─────────
   es-bootstrap:
-    image: curlimages/curl:8.7.1
-    container_name: vantage-es-bootstrap
-    entrypoint: ["/bin/sh", "/bootstrap/bootstrap.sh"]
+    image: curlimages/curl:8.17.0
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
     volumes:
-      - ./infra/elasticsearch/bootstrap.sh:/bootstrap/bootstrap.sh
+      - ./infra/elasticsearch/bootstrap.sh:/bootstrap.sh:ro
     environment:
       - ELASTICSEARCH_URL=http://elasticsearch:9200
       - KIBANA_URL=http://kibana:5601
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?run scripts/init-env.sh}
+      - KIBANA_PASSWORD=${KIBANA_PASSWORD:?run scripts/init-env.sh}
+      - FLUENTD_PASSWORD=${FLUENTD_PASSWORD:?run scripts/init-env.sh}
+      - MONITOR_PASSWORD=${MONITOR_PASSWORD:?run scripts/init-env.sh}
     depends_on:
       elasticsearch:
         condition: service_healthy
-    networks:
-      - vantage-net
-    restart: "no"
+    networks: [vantage-net]
+    restart: on-failure
 
-  # ── Python Demo (FastAPI - shows vantage-py 3-line integration) ───────────────
+  fluentd:
+    <<: *service
+    build: ./infra/fluentd
+    environment:
+      - ELASTICSEARCH_PASSWORD=${FLUENTD_PASSWORD:?run scripts/init-env.sh}
+    volumes:
+      - ./infra/fluentd/fluent.conf:/fluentd/etc/fluent.conf:ro
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:24224:24224"
+      - "${BIND_ADDRESS:-127.0.0.1}:9880:9880"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  jaeger-init:
+    image: busybox:1.36
+    command: ["chown", "-R", "10001:10001", "/badger"]
+    volumes:
+      - jaeger_data:/badger
+
+  jaeger:
+    <<: *service
+    image: jaegertracing/jaeger:2.20.0
+    command: ["--config=/etc/jaeger/config.yml"]
+    volumes:
+      - ./infra/jaeger/config.yml:/etc/jaeger/config.yml:ro
+      - jaeger_data:/badger
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:16686:16686"
+    depends_on:
+      jaeger-init:
+        condition: service_completed_successfully
+
+  otel-collector:
+    <<: *service
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otel/config.yml"]
+    environment:
+      - VANTAGE_ENVIRONMENT=${VANTAGE_ENVIRONMENT:-development}
+    volumes:
+      - ./infra/otel/config.yml:/etc/otel/config.yml:ro
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:4317:4317"
+      - "${BIND_ADDRESS:-127.0.0.1}:4318:4318"
+    depends_on:
+      - jaeger
+
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v3.13.7
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/prometheus/rules:/etc/prometheus/rules:ro
+      - ./infra/prometheus/targets:/etc/prometheus/targets:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:9090:9090"
+
+  alertmanager:
+    <<: *service
+    image: prom/alertmanager:v0.35.1
+    entrypoint: ["/bin/sh", "/etc/alertmanager/entrypoint.sh"]
+    environment:
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - ALERT_EMAIL=${ALERT_EMAIL:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - SMTP_SMARTHOST=${SMTP_SMARTHOST:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+    volumes:
+      - ./infra/alertmanager:/etc/alertmanager:ro
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:9093:9093"
+
+  grafana:
+    <<: *service
+    image: grafana/grafana:12.4.17
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:?run scripts/init-env.sh}
+      - MONITOR_PASSWORD=${MONITOR_PASSWORD:?run scripts/init-env.sh}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:3000:3000"
+    depends_on:
+      - prometheus
+
+  node-exporter:
+    <<: *service
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    command: ["--path.rootfs=/host"]
+    volumes:
+      - /:/host:ro
+
+  elasticsearch-exporter:
+    <<: *service
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
+    command: ["--es.uri=http://elasticsearch:9200", "--es.indices"]
+    environment:
+      - ES_USERNAME=vantage_monitor
+      - ES_PASSWORD=${MONITOR_PASSWORD:?run scripts/init-env.sh}
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  kafka-exporter:
+    <<: *service
+    profiles: [kafka]
+    image: danielqsj/kafka-exporter:v1.10.0
+    command: ["--kafka.server=${KAFKA_BROKER:-kafka:29092}"]
+
+  postgres-exporter:
+    <<: *service
+    profiles: [postgres]
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+    environment:
+      - DATA_SOURCE_NAME=${POSTGRES_DSN:-}
+
+  redis-exporter:
+    <<: *service
+    profiles: [redis]
+    image: oliver006/redis_exporter:v1.98.0
+    environment:
+      - REDIS_ADDR=${REDIS_ADDR:-redis://redis:6379}
+
   demo-python:
+    <<: *service
     build:
       context: ./middleware/python
       dockerfile: Dockerfile.demo
-    container_name: vantage-demo-python
     environment:
       - VANTAGE_SERVICE_NAME=demo-python
-      - VANTAGE_ENVIRONMENT=development
+      - VANTAGE_ENVIRONMENT=${VANTAGE_ENVIRONMENT:-development}
       - VANTAGE_OTEL_ENDPOINT=http://otel-collector:4317
       - VANTAGE_FLUENTD_HOST=fluentd
-      - VANTAGE_FLUENTD_PORT=24224
     ports:
-      - "8080:8080"
+      - "${BIND_ADDRESS:-127.0.0.1}:8080:8080"
     depends_on:
       - fluentd
       - otel-collector
-    networks:
-      - vantage-net
-    restart: unless-stopped
 
-  # ── Node.js Demo (Express - shows vantage-node 3-line integration) ────────────
   demo-node:
+    <<: *service
     build:
       context: ./middleware/node
       dockerfile: Dockerfile.demo
-    container_name: vantage-demo-node
     environment:
       - VANTAGE_SERVICE_NAME=demo-node
-      - VANTAGE_ENVIRONMENT=development
+      - VANTAGE_ENVIRONMENT=${VANTAGE_ENVIRONMENT:-development}
       - VANTAGE_OTEL_ENDPOINT=http://otel-collector:4317
       - VANTAGE_FLUENTD_HOST=fluentd
-      - VANTAGE_FLUENTD_PORT=24224
       - PORT=3001
     ports:
-      - "3001:3001"
+      - "${BIND_ADDRESS:-127.0.0.1}:3001:3001"
     depends_on:
       - fluentd
       - otel-collector
-    networks:
-      - vantage-net
-    restart: unless-stopped
