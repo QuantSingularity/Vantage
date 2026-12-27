@@ -38,40 +38,31 @@ Helm.
 ## Architecture
 
 ```mermaid
-flowchart TB
-    app(["<b>Your services</b><br/>Python and Node.js"])
+flowchart LR
+    app(["Your services<br/>Python and Node.js"])
+    exporters[["Exporters<br/>node, Elasticsearch<br/>optional Kafka,<br/>PostgreSQL, Redis"]]
 
-    subgraph ingest["Ingest"]
-        collector["<b>OTel Collector</b><br/>OTLP gRPC and HTTP"]
-        fluentd["<b>Fluentd</b><br/>forward and HTTP"]
-    end
+    collector["OTel Collector<br/>OTLP gRPC and HTTP"]
+    fluentd["Fluentd<br/>forward and HTTP"]
 
-    exporters[["<b>Exporters</b><br/>node, Elasticsearch<br/>optional Kafka, PostgreSQL, Redis"]]
+    jaeger[("Jaeger<br/>traces")]
+    es[("Elasticsearch<br/>logs")]
+    prom[("Prometheus<br/>metrics and rules")]
 
-    subgraph storage["Storage"]
-        jaeger[("<b>Jaeger</b><br/>traces")]
-        es[("<b>Elasticsearch</b><br/>logs")]
-        prom[("<b>Prometheus</b><br/>metrics and rules")]
-    end
-
-    kibana["<b>Kibana</b>"]
-    grafana["<b>Grafana</b>"]
-    am["<b>Alertmanager</b>"]
-
+    kibana["Kibana"]
+    grafana["Grafana"]
+    am["Alertmanager"]
     notify(["Slack and email"])
 
-    app -- "traces" --> collector
-    app -- "logs" --> fluentd
-    app -- "scraped /metrics" --> prom
-    exporters -- "scraped" --> prom
-    collector --> jaeger
-    fluentd --> es
+    app -->|traces| collector --> jaeger --> grafana
+    app -->|logs| fluentd --> es --> grafana
     es --> kibana
-    es --> grafana
-    jaeger --> grafana
-    prom --> grafana
-    prom -- "alerts" --> am
-    am --> notify
+    app -->|scraped /metrics| prom --> grafana
+    exporters -->|scraped| prom
+    prom -->|alerts| am --> notify
+
+    classDef source fill:#1f6feb,stroke:#58a6ff,color:#fff
+    class app,exporters source
 ```
 
 ### Components
