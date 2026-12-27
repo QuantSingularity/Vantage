@@ -5,7 +5,9 @@ let sdk = null;
 const SKIP_PATHS = new Set(["/metrics", "/health"]);
 
 const tracesUrl = (endpoint) => {
-  const base = endpoint.replace(/\/+$/, "");
+  let end = endpoint.length;
+  while (endpoint[end - 1] === "/") end -= 1;
+  const base = endpoint.slice(0, end);
   return base.endsWith("/v1/traces") ? base : `${base}/v1/traces`;
 };
 

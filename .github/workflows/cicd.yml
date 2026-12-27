@@ -285,7 +285,7 @@ jobs:
           set +a
           compose="docker compose -f docker-compose.yml -f docker-compose.secure.yml"
           ca=/data/caddy/pki/authorities/local/root.crt
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             $compose cp "gateway:$ca" root.crt && break
             sleep 5
           done
